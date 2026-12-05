@@ -1,156 +1,85 @@
-// GENERATED DO NOT EDIT
 package main
 
 import (
+	"errors"
 	"fmt"
-	"math"
-	"math/big"
-	"regexp"
+	"os"
+	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-// Size suffixes use powers of 1024, as in --memory=512m.
-var sizePattern = regexp.MustCompile(`(?i)^([0-9]+(?:\.[0-9]+)?)(?:([kmgtp])(?:i?b)?|b)?$`)
-var cpuPattern = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
+const cGroupPath = "/sys/fs/cgroup"
 
-func sizeBytes(value string) (int64, error) {
-	parts := sizePattern.FindStringSubmatch(strings.ToLower(value))
-	if parts == nil {
-		return 0, fmt.Errorf("invalid size %q", value)
-	}
-	size, _ := new(big.Rat).SetString(parts[1])
-	shift := 0
-	if unit := parts[2]; unit != "" {
-		shift = 10 * (1 + strings.Index("kmgtp", unit))
-	}
-	size.Mul(size, big.NewRat(1<<shift, 1))
-	if !size.IsInt() || !size.Num().IsInt64() {
-		return 0, fmt.Errorf("%q must fit in a whole number of bytes", value)
-	}
-	return size.Num().Int64(), nil
-}
+var errNeedsDelegation = errors.New("launcher needs a systemd unit with DelegateSubgroup=capsule-launcher")
 
-func cpuMax(value string) (string, error) {
-	if !cpuPattern.MatchString(value) {
-		return "", fmt.Errorf("--cpus: invalid CPU count %q", value)
+func (c Cgroup) controllers() []string {
+	controllers := []string{"memory", "pids"}
+	if c.CPU != "" || c.CPUShares != "" {
+		controllers = append(controllers, "cpu")
 	}
-	cores, _ := new(big.Rat).SetString(value)
-	if cores.Sign() == 0 {
-		return "max 100000", nil
-	}
-	cores.Mul(cores, big.NewRat(100000, 1))
-	quota := new(big.Int).Quo(cores.Num(), cores.Denom())
-	if !quota.IsInt64() || quota.Int64() < 1000 {
-		return "", fmt.Errorf("--cpus: %q is outside the supported CPU quota range (minimum 0.01)", value)
-	}
-	return quota.String() + " 100000", nil
-}
 
-type cpuRange struct{ first, last uint64 }
-
-func cpuRanges(value string) ([]cpuRange, error) {
-	var ranges []cpuRange
-	for element := range strings.SplitSeq(value, ",") {
-		first, last, ranged := strings.Cut(element, "-")
-		if !ranged {
-			last = first
-		}
-		lo, errLo := strconv.ParseUint(first, 10, 31)
-		hi, errHi := strconv.ParseUint(last, 10, 31)
-		if errLo != nil || errHi != nil || hi < lo {
-			return nil, fmt.Errorf("invalid CPU list %q", value)
-		}
-		ranges = append(ranges, cpuRange{lo, hi})
-	}
-	return ranges, nil
-}
-
-func (c Cgroup) limits() (map[string]string, error) {
-	memory := int64(10 << 20)
-	limits := map[string]string{"memory.swap.max": "0", "pids.max": "32"}
-	if c.Memory != "" {
-		var err error
-		memory, err = sizeBytes(c.Memory)
-		if err != nil {
-			return nil, fmt.Errorf("--memory: %w", err)
-		}
-	}
-	limits["memory.max"] = strconv.FormatInt(memory, 10)
-	if memory == 0 {
-		limits["memory.max"] = "max"
-	}
-	switch c.MemorySwap {
-	case "", "0": // Keep Capsule's default of no swap.
-	case "-1":
-		limits["memory.swap.max"] = "max"
-	default:
-		total, err := sizeBytes(c.MemorySwap)
-		if err != nil {
-			return nil, fmt.Errorf("--memory-swap: %w", err)
-		}
-		if memory == 0 || total < memory {
-			return nil, fmt.Errorf("--memory-swap requires a finite memory limit and a total at least as large as that limit")
-		}
-		limits["memory.swap.max"] = strconv.FormatInt(total-memory, 10)
-	}
-	if c.CPU != "" {
-		value, err := cpuMax(c.CPU)
-		if err != nil {
-			return nil, err
-		}
-		limits["cpu.max"] = value
-	}
-	if c.CPUShares != "" {
-		shares, err := strconv.ParseUint(c.CPUShares, 10, 32)
-		if err != nil || shares < 2 || shares > 262144 {
-			return nil, fmt.Errorf("--cpu-shares must be between 2 and 262144")
-		}
-		// OCI shares-to-weight curve through (2,1), (1024,100), (262144,10000).
-		logShares := math.Log2(float64(shares))
-		weight := math.Ceil(math.Pow(10, (logShares*logShares+125*logShares-126)/612))
-		limits["cpu.weight"] = strconv.Itoa(int(weight))
-	}
 	if c.CPUSet != "" {
-		if _, err := cpuRanges(c.CPUSet); err != nil {
-			return nil, fmt.Errorf("--cpuset-cpus: %w", err)
-		}
-		limits["cpuset.cpus"] = c.CPUSet
+		controllers = append(controllers, "cpuset")
 	}
-	if c.PIDsLimit != "" {
-		n, err := strconv.ParseInt(c.PIDsLimit, 10, 64)
-		if err != nil || n < -1 {
-			return nil, fmt.Errorf("--pids-limit must be -1 or a nonnegative integer")
-		}
-		limits["pids.max"] = strconv.FormatInt(n, 10)
-		if n <= 0 {
-			limits["pids.max"] = "max"
-		}
-	}
-	return limits, nil
+	return controllers
 }
 
-// The kernel can silently narrow cpuset.cpus to its intersection with the
-// parent's effective set. Check the kernel's canonical ranges before launch.
-func checkAllowedCPUs(request, effective string) error {
-	wanted, err := cpuRanges(request)
-	if err != nil {
-		return err
+func (c *Container) setCGroup(limits map[string]string) (string, error) {
+	if _, err := os.Stat(cGroupPath + "/cgroup.controllers"); err != nil {
+		return "", errors.New("cgroups v2 doesn't exist: " + err.Error())
 	}
 
-	allowed, err := cpuRanges(effective)
+	membership, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	for _, r := range wanted {
-		if !slices.ContainsFunc(allowed, func(a cpuRange) bool {
-			return a.first <= r.first && r.last <= a.last
-		}) {
-			return fmt.Errorf("--cpuset-cpus %s exceeds delegated CPUs %s", request, effective)
+	path, ok := strings.CutPrefix(strings.TrimSpace(string(membership)), "0::")
+	if !ok || filepath.Base(path) != "capsule-launcher" {
+		return "", errNeedsDelegation
+	}
+	parent := filepath.Join(cGroupPath, filepath.Dir(path))
+
+	controllers := c.controllers()
+	available, err := os.ReadFile(filepath.Join(parent, "cgroup.controllers"))
+	if err != nil {
+		return "", err
+	}
+
+	delegated := strings.Fields(string(available))
+	for _, controller := range controllers {
+		if !slices.Contains(delegated, controller) {
+			return "", fmt.Errorf("cgroup controller %q is unavailable in %s (delegated: %s)", controller, parent, strings.Join(delegated, " "))
 		}
 	}
 
-	return nil
+	enable := "+" + strings.Join(controllers, " +")
+	if err := os.WriteFile(parent+"/cgroup.subtree_control", []byte(enable), 0o644); err != nil {
+		return "", fmt.Errorf("enable delegated controllers %s: %w", enable, err)
+	}
+
+	if c.CPUSet != "" {
+		effective, err := os.ReadFile(filepath.Join(parent, "cpuset.cpus.effective"))
+		if err != nil {
+			return "", err
+		}
+		if err := checkAllowedCPUs(c.CPUSet, strings.TrimSpace(string(effective))); err != nil {
+			return "", err
+		}
+	}
+
+	cg := filepath.Join(parent, c.Name)
+	if err := os.Mkdir(cg, 0o755); err != nil {
+		return "", fmt.Errorf("mkdir cgroup: %w", err)
+	}
+
+	for file, value := range limits {
+		if err := os.WriteFile(filepath.Join(cg, file), []byte(value), 0o644); err != nil {
+			os.Remove(cg)
+			return "", fmt.Errorf("set %s=%s: %w", file, value, err)
+		}
+	}
+
+	return cg, nil
 }
