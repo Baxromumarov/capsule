@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 )
 
 const cGroupPath = "/sys/fs/cgroup"
@@ -28,9 +30,12 @@ func main() {
 	var err error
 
 	switch os.Args[1] {
-	case "run":
+	case "run", "run-delegated":
 		if c, err = parseRun(os.Args[2:]); err == nil {
 			err = c.Run()
+			if os.Args[1] == "run" && errors.Is(err, errNeedsDelegation) {
+				err = runDelegated(c.Cgroup, os.Args[2:])
+			}
 		}
 	case "child":
 		if c, err = parseChild(os.Args[2:]); err == nil {
@@ -103,4 +108,24 @@ func parseChild(args []string) (*Container, error) {
 		Dir:    args[1],
 		Cmd:    args[2:],
 	}, nil
+}
+
+// Re-enter once through the user manager so the service owns a writable subtree.
+// systemd-run chooses a PTY for interactive terminals and pipes for redirected I/O.
+func runDelegated(resources Cgroup, runArgs []string) error {
+	systemdRun, err := exec.LookPath("systemd-run")
+	if err != nil {
+		return fmt.Errorf("resource flags require systemd cgroup delegation: %w", err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := []string{
+		"systemd-run", "--user", "--wait", "--collect", "--quiet", "--pty", "--pipe",
+		"--same-dir", "--expand-environment=no", "--service-type=exec",
+		"--property=Delegate=" + strings.Join(resources.controllers(), " "),
+		"--property=DelegateSubgroup=capsule-launcher", "--", executable, "run-delegated",
+	}
+	return syscall.Exec(systemdRun, append(args, runArgs...), os.Environ())
 }

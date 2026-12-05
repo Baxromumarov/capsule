@@ -98,12 +98,23 @@ func (c *Container) Run() error {
 	if err != nil {
 		return err
 	}
+	
+	c.Name = fmt.Sprintf("capsule-%d", os.Getpid())
+	cg, err := c.setCGroup(limits)
+	if err != nil {
+		if c.Cgroup != (Cgroup{}) {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "capsule: running without limits:", err)
+	} else {
+		defer os.Remove(cg)
+	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 
-	c.Name = fmt.Sprintf("capsule-%d", os.Getpid())
 	c.Dir = filepath.Join(home, ".local/share/capsule/containers", c.Name)
 
 	for _, d := range []string{c.Upper(), c.Work(), c.Merged()} {
@@ -135,14 +146,7 @@ func (c *Container) Run() error {
 		GidMappingsEnableSetgroups: false,
 	}
 
-	cg, err := c.setCGroup(limits)
-	if err != nil {
-		if c.Cgroup != (Cgroup{}) {
-			return err
-		}
-		fmt.Fprintln(os.Stderr, "capsule: running without limits:", err)
-	} else {
-		defer os.Remove(cg)
+	if cg != "" {
 		f, err := os.Open(cg)
 		if err != nil {
 			return err
@@ -160,6 +164,20 @@ func (c *Container) childArgs() []string {
 	return append([]string{"child", c.Rootfs, c.Dir}, c.Cmd...)
 }
 
+var errNeedsDelegation = errors.New("launcher needs a systemd unit with DelegateSubgroup=capsule-launcher")
+
+func (c Cgroup) controllers() []string {
+	controllers := []string{"memory", "pids"}
+	if c.CPU != "" || c.CPUShares != "" {
+		controllers = append(controllers, "cpu")
+	}
+
+	if c.CPUSet != "" {
+		controllers = append(controllers, "cpuset")
+	}
+	return controllers
+}
+
 func (c *Container) setCGroup(limits map[string]string) (string, error) {
 	if _, err := os.Stat(cGroupPath + "/cgroup.controllers"); err != nil {
 		return "", errors.New("cgroups v2 doesn't exist: " + err.Error())
@@ -172,24 +190,16 @@ func (c *Container) setCGroup(limits map[string]string) (string, error) {
 
 	path, ok := strings.CutPrefix(strings.TrimSpace(string(membership)), "0::")
 	if !ok || filepath.Base(path) != "capsule-launcher" {
-		return "", errors.New("start capsule with DelegateSubgroup=capsule-launcher")
+		return "", errNeedsDelegation
 	}
 	parent := filepath.Join(cGroupPath, filepath.Dir(path))
 
-	controllers := []string{"memory", "pids"}
-	if c.CPU != "" || c.CPUShares != "" {
-		controllers = append(controllers, "cpu")
-	}
-	
-	if c.CPUSet != "" {
-		controllers = append(controllers, "cpuset")
-	}
-	
+	controllers := c.controllers()
 	available, err := os.ReadFile(filepath.Join(parent, "cgroup.controllers"))
 	if err != nil {
 		return "", err
 	}
-	
+
 	delegated := strings.Fields(string(available))
 	for _, controller := range controllers {
 		if !slices.Contains(delegated, controller) {
