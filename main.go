@@ -2,162 +2,105 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
-	"syscall"
 )
 
 const cGroupPath = "/sys/fs/cgroup"
 
+var (
+	ErrWrongInputUsage = errors.New("usage: capsule run [resource flags] <rootfs> <cmd...>")
+	ErrBadChildArg     = errors.New("bad child arguments")
+)
+
 // ./capsule run rootfs /bin/bash
 func main() {
 
-	if len(os.Args) < 4 {
-		fmt.Fprintln(os.Stdout, "Usage:./capsule run <rootfs> {command}")
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, ErrWrongInputUsage)
 		os.Exit(1)
 	}
 
+	var c *Container
+	var err error
+
 	switch os.Args[1] {
 	case "run":
-		run()
+		if c, err = parseRun(os.Args[2:]); err == nil {
+			err = c.Run()
+		}
 	case "child":
-		child()
+		if c, err = parseChild(os.Args[2:]); err == nil {
+			err = c.Child()
+		}
 	default:
-		panic("uknown command")
+		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
 
-}
-
-func run() {
-	rootfs, err := filepath.Abs(os.Args[2])
-	must(err)
-	fmt.Println(">> ", rootfs)
-	args := append([]string{"child", rootfs}, os.Args[3:]...)
-	cmd := exec.Command("/proc/self/exe", args...)
-
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: syscall.CLONE_NEWUTS |
-			syscall.CLONE_NEWPID |
-			syscall.CLONE_NEWNS |
-			syscall.CLONE_NEWNET |
-			syscall.CLONE_NEWIPC |
-			syscall.CLONE_NEWUSER,
-
-		UidMappings: []syscall.SysProcIDMap{
-			{ContainerID: 0, HostID: os.Geteuid(), Size: 1},
-		},
-		GidMappings: []syscall.SysProcIDMap{
-			{ContainerID: 0, HostID: os.Getegid(), Size: 1},
-		},
-		GidMappingsEnableSetgroups: false,
-	}
-
-	name := fmt.Sprintf("capsule-%d", os.Getpid())
-	cg, err := setCGroup(name)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "capsule: no limites", err)
-	} else {
-		f, err := os.Open(cg)
-		must(err)
-		defer f.Close()
-
-		cmd.SysProcAttr.UseCgroupFD = true
-		cmd.SysProcAttr.CgroupFD = int(f.Fd())
-	}
-
-	must(cmd.Run())
-
-	if cg != "" {
-		os.Remove(cg)
-	}
-
-}
-
-func child() {
-	fmt.Printf("Container PID: %d\n", os.Getpid())
-	must(syscall.Sethostname([]byte("capsulectr")))
-
-	must(
-		syscall.Mount(
-			"", "/", "",
-			syscall.MS_REC|syscall.MS_PRIVATE,
-			"",
-		),
-	)
-	// /home/benumarov/go/src/github.com/baxromumarov/capsule => /
-
-	must(syscall.Chroot(os.Args[2]))
-	must(os.Chdir("/"))
-
-	must(
-		syscall.Mount(
-			"proc", "/proc", "proc",
-			syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC,
-			"",
-		),
-	)
-
-	must(syscall.Exec(
-		os.Args[3],
-		os.Args[3:],
-		[]string{
-			"PATH=/bin:/usr/bin:/sbin:/usr/sbin",
-			"HOME=/root",
-		},
-	))
-
-}
-
-func must(err error) {
-	if err != nil {
-		panic(err)
-	}
-}
-
-func setCGroup(name string) (string, error) {
-	if _, err := os.Stat(cGroupPath + "/cgroup.controllers"); err != nil {
-		return "", errors.New("cgroups v2 doesn't exist " + err.Error())
-	}
-
-	membership, err := os.ReadFile("/proc/self/cgroup")
-	if err != nil {
-		return "", err
-	}
-
-	path, ok := strings.CutPrefix(strings.TrimSpace(string(membership)), "0::")
-	if !ok || filepath.Base(path) != "capsule-launcher" {
-		return "", errors.New("start capsule with DelegateSubgroup=capsule-launcher")
-	}
-	parent := filepath.Join(cGroupPath, filepath.Dir(path))
-
-	if err := os.WriteFile(parent+"/cgroup.subtree_control", []byte("+memory +pids"), 0o644); err != nil {
-		return "", fmt.Errorf("error while write file: %w", err)
-	}
-	cg := filepath.Join(parent, name)
-	if err := os.Mkdir(cg, 0o755); err != nil {
-		return "", fmt.Errorf("error while mkdir: %w", err)
-	}
-
-	limits := map[string]string{
-		"memory.max":      "10M",
-		"memory.swap.max": "0",
-		"pids.max":        "32",
-	}
-
-	for file, value := range limits {
-		if err := os.WriteFile(filepath.Join(cg, file), []byte(value), 0o644); err != nil {
-			os.Remove(cg)
-			return "", fmt.Errorf("error while creating: %s and value: %s", file, value)
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			os.Exit(exitErr.ExitCode())
 		}
 
+		fmt.Fprintln(os.Stderr, "capsule:", err)
+		os.Exit(1)
 	}
-	return cg, nil
 
+}
+
+// ./capsule run <rootfs> <cmd...>
+func parseRun(args []string) (*Container, error) {
+	var resources Cgroup
+	flags := flag.NewFlagSet("capsule run", flag.ContinueOnError)
+	flags.StringVar(&resources.Memory, "memory", "", "memory limit, e.g. 512m (default 10m)")
+	flags.StringVar(&resources.MemorySwap, "memory-swap", "", "total memory plus swap, or -1 for unlimited swap (default no swap)")
+	flags.StringVar(&resources.CPU, "cpus", "", "CPU quota in cores, e.g. 1.5")
+	flags.StringVar(&resources.CPUShares, "cpu-shares", "", "relative CPU shares, 2 through 262144")
+	flags.StringVar(&resources.CPUSet, "cpuset-cpus", "", "allowed CPU IDs or ranges, e.g. 0,2-3")
+	flags.StringVar(&resources.PIDsLimit, "pids-limit", "", "maximum number of tasks, or -1 for unlimited (default 32)")
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+
+	var empty string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" {
+			empty = f.Name
+		}
+	})
+	if empty != "" {
+		return nil, fmt.Errorf("--%s requires a value", empty)
+	}
+
+	args = flags.Args()
+	if len(args) < 2 {
+		return nil, ErrWrongInputUsage
+	}
+
+	rootfs, err := filepath.Abs(args[0])
+	if err != nil {
+		return nil, err
+	}
+
+	return &Container{
+		Rootfs: rootfs,
+		Cmd:    args[1:],
+		Cgroup: resources,
+	}, nil
+}
+
+// ./capsule child <rootfs> <dir> <cmd...>
+func parseChild(args []string) (*Container, error) {
+	if len(args) < 3 {
+		return nil, ErrBadChildArg
+	}
+
+	return &Container{
+		Rootfs: args[0],
+		Dir:    args[1],
+		Cmd:    args[2:],
+	}, nil
 }
