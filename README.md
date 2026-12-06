@@ -12,7 +12,7 @@ make build
 ./capsule run --memory=64m alpine /bin/sh
 ```
 
-Place Capsule flags before the image name. Capsule uses the image's entrypoint and default arguments when you omit the command. An explicit command after the image name replaces that default.
+Place Capsule flags before the image name. Capsule runs the command in the background and uses the image default when you omit the command.
 
 Running an image's default command uses `unshare` with subordinate UID and GID ranges configured for your user, so services such as nginx can switch to their worker accounts.
 
@@ -20,7 +20,7 @@ Capsule reports startup failures on stderr with the Go file and line in the buil
 
 Run `./capsule ps` to see running and stopped containers with their short IDs, names, and host PIDs. Capsule keeps the status records after the containers exit.
 
-Run `./capsule delete <id>` to remove a stopped container and its files. Use the short ID from `capsule ps` or the full ID.
+Run `./capsule delete <id>` to force-stop a container and remove its files and status record. Use the short ID from `capsule ps` or the full ID.
 
 ## Resource limits
 

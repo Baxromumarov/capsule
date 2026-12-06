@@ -27,13 +27,8 @@ func main() {
 	var err error
 
 	switch os.Args[1] {
-	case "run", "run-delegated":
-		if c, err = parseRun(os.Args[2:]); err == nil {
-			err = c.Run()
-			if os.Args[1] == "run" && errors.Is(err, errNeedsDelegation) {
-				err = runDelegated(c.Cgroup, os.Args[2:])
-			}
-		}
+	case "run":
+		err = run(os.Args[2:])
 	case "child":
 		if c, err = parseChild(os.Args[2:]); err == nil {
 			err = c.Child()

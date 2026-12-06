@@ -10,7 +10,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+const path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 type State string
 
@@ -92,7 +96,7 @@ func (c *Container) Child() error {
 	if len(c.Cmd) == 0 {
 		return failf("start child: missing command")
 	}
-	
+
 	var startup *os.File
 	var identity processIdentity
 	if c.reportPID {
@@ -105,7 +109,7 @@ func (c *Container) Child() error {
 			return err
 		}
 	}
-	
+
 	fmt.Printf("Container PID: %d\n", os.Getpid())
 
 	if err := syscall.Sethostname([]byte("capsule")); err != nil {
@@ -159,7 +163,6 @@ func (c *Container) Child() error {
 		return failf("mount /proc: %w", err)
 	}
 
-	const path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	env := []string{
 		"PATH=" + path,
 		"HOME=/root",
@@ -276,10 +279,6 @@ func (c *Container) Run() error {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
 	if cg != "" {
 		f, err := os.Open(cg)
 		if err != nil {
@@ -295,7 +294,7 @@ func (c *Container) Run() error {
 	if err != nil {
 		return failf("read boot ID for container metadata: %w", err)
 	}
-	
+
 	c.BootID = strings.TrimSpace(string(bootID))
 	startup, childStartup, err := os.Pipe()
 	if err != nil {
@@ -317,7 +316,7 @@ func (c *Container) Run() error {
 		}
 		return failf("read startup PID for %q: %w", c.Name, err)
 	}
-	
+
 	c.State = StateRunning
 	c.Created = time.Now()
 	if err := c.save(filepath.Join(dataDir, "state")); err != nil {
@@ -325,6 +324,7 @@ func (c *Container) Run() error {
 		_ = cmd.Wait()
 		return err
 	}
+	fmt.Fprintln(os.Stdout, backgroundStarted+c.shortID())
 
 	waitErr := cmd.Wait()
 	c.State = StateStopped
@@ -332,7 +332,7 @@ func (c *Container) Run() error {
 		exitCode := cmd.ProcessState.ExitCode()
 		c.ExitCode = &exitCode
 	}
-	
+
 	saveErr := c.save(filepath.Join(dataDir, "state"))
 	if waitErr != nil {
 		reportCleanup(saveErr)
@@ -353,24 +353,34 @@ func (c *Container) save(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return failf("create container metadata directory: %w", err)
 	}
-	
+
 	file, err := os.CreateTemp(dir, ".state-")
 	if err != nil {
 		return failf("create metadata file for %q: %w", c.Name, err)
 	}
 	defer os.Remove(file.Name())
-	
+
 	_, writeErr := file.Write(data)
 	closeErr := file.Close()
 	if writeErr != nil {
 		return failf("write metadata for %q: %w", c.Name, writeErr)
 	}
-	
+
 	if closeErr != nil {
 		return failf("close metadata for %q: %w", c.Name, closeErr)
 	}
 
-	if err := os.Rename(file.Name(), filepath.Join(dir, c.ID+".json")); err != nil {
+	path := filepath.Join(dir, c.ID+".json")
+	if c.State == StateStopped {
+		// Replace only an existing record so a concurrent delete stays deleted.
+		err = unix.Renameat2(unix.AT_FDCWD, file.Name(), unix.AT_FDCWD, path, unix.RENAME_EXCHANGE)
+		if os.IsNotExist(err) {
+			return nil
+		}
+	} else {
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
 		return failf("publish metadata for %q: %w", c.Name, err)
 	}
 
