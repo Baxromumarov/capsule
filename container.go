@@ -77,6 +77,13 @@ func readProcess(path string) (processIdentity, error) {
 
 func (c *Container) instanceName() string { return c.Name + "-" + c.DisplayID }
 
+func (c *Container) shortID() string {
+	if c.DisplayID != "" {
+		return c.DisplayID
+	}
+	return c.ID[:min(8, len(c.ID))]
+}
+
 func (c *Container) Upper() string  { return filepath.Join(c.Dir, "upper") }
 func (c *Container) Work() string   { return filepath.Join(c.Dir, "work") }
 func (c *Container) Merged() string { return filepath.Join(c.Dir, "merged") }

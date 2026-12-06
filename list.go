@@ -49,20 +49,21 @@ func loadContainers(dataDir string) ([]Container, error) {
 		if err != nil {
 			return nil, failf("read container metadata: %w", err)
 		}
+
 		var c Container
 		if err := json.Unmarshal(data, &c); err != nil {
 			return nil, failf("decode container metadata %q: %w", path, err)
 		}
 		records = append(records, c)
 	}
-	
+
 	slices.SortFunc(records, func(a, b Container) int {
 		if order := a.Created.Compare(b.Created); order != 0 {
 			return order
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	
+
 	return records, nil
 }
 
@@ -70,10 +71,6 @@ func printContainers(out io.Writer, records []Container, color bool) error {
 	table := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(table, "ID\tNAME\tPID\tSTATUS")
 	for _, c := range records {
-		id := c.DisplayID
-		if id == "" {
-			id = c.ID[:min(8, len(c.ID))]
-		}
 		pid := "—"
 		if c.Pid != 0 && c.State != StateStopped {
 			pid = strconv.FormatUint(c.Pid, 10)
@@ -88,7 +85,7 @@ func printContainers(out io.Writer, records []Container, color bool) error {
 		case StateStopped:
 			status = "○ Stopped"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", id, c.Name, pid, status)
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", c.shortID(), c.Name, pid, status)
 	}
 	if err := table.Flush(); err != nil {
 		return failf("write container list: %w", err)

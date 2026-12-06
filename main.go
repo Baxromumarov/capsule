@@ -45,8 +45,11 @@ func main() {
 			err = listContainers(os.Stdout)
 		}
 	case "delete":
-		sadFace()
-		err = failf("command %q is not implemented", os.Args[1])
+		if len(os.Args) != 3 || os.Args[2] == "" {
+			err = failf("usage: capsule delete <id>")
+		} else {
+			err = deleteContainer(os.Args[2])
+		}
 	default:
 		err = failf("unknown command %q; %w", os.Args[1], ErrWrongInputUsage)
 	}
@@ -68,10 +71,6 @@ func main() {
 		os.Exit(1)
 	}
 
-}
-
-func sadFace() {
-	fmt.Fprintln(os.Stdout, string([]byte("Not implemented yet 😭😢")))
 }
 
 // ./capsule run [resource flags] <image> [command...]

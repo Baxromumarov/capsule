@@ -20,6 +20,8 @@ Capsule reports startup failures on stderr with the Go file and line in the buil
 
 Run `./capsule ps` to see running and stopped containers with their short IDs, names, and host PIDs. Capsule keeps the status records after the containers exit.
 
+Run `./capsule delete <id>` to remove a stopped container and its files. Use the short ID from `capsule ps` or the full ID.
+
 ## Resource limits
 
 Capsule supports `--memory`, `--memory-swap`, `--cpus`, `--cpu-shares`, `--cpuset-cpus`, and `--pids-limit`. Explicit limits require cgroup v2 and the corresponding delegated controllers. Capsule requests delegation automatically through the systemd user manager. If a requested limit cannot be applied, startup fails.
