@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	ErrWrongInputUsage = errors.New("usage: capsule run [resource flags] <image name> <cmd...>")
+	ErrWrongInputUsage = errors.New("usage: capsule run [resource flags] <image name> [command...]")
 	ErrBadChildArg     = errors.New("bad child arguments")
 )
 
@@ -38,7 +38,11 @@ func main() {
 		if c, err = parseChild(os.Args[2:]); err == nil {
 			err = c.Child()
 		}
-	case "list", "delete":
+	case "list":
+		sadFace()
+		err = failf("command %q is not implemented", os.Args[1])
+	case "delete":
+		sadFace()
 		err = failf("command %q is not implemented", os.Args[1])
 	default:
 		err = failf("unknown command %q; %w", os.Args[1], ErrWrongInputUsage)
@@ -48,7 +52,7 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
-		// Only the workload returns an unwrapped exit error. Helpers carry operation context.
+
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 				fmt.Fprintf(os.Stderr, "capsule: container terminated by %s\n", status.Signal())
@@ -67,7 +71,7 @@ func sadFace() {
 	fmt.Fprintln(os.Stdout, string([]byte("Not implemented yet 😭😢")))
 }
 
-// ./capsule run <rootfs> <cmd...>
+// ./capsule run [resource flags] <image> [command...]
 func parseRun(args []string) (*Container, error) {
 	var resources Cgroup
 	flags := flag.NewFlagSet("capsule run", flag.ContinueOnError)
@@ -99,8 +103,11 @@ func parseRun(args []string) (*Container, error) {
 	}
 
 	args = flags.Args()
-	if len(args) < 1 || args[0] == "" {
-		return nil, failf("image and command are required; %w", ErrWrongInputUsage)
+	if len(args) == 0 || args[0] == "" {
+		return nil, failf("image is required: %w", ErrWrongInputUsage)
+	}
+	if len(args) > 1 && args[1] == "" {
+		return nil, failf("command for image %q cannot be empty: %w", args[0], ErrWrongInputUsage)
 	}
 
 	c := Init(resources)

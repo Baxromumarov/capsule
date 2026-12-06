@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -96,12 +97,26 @@ func (c *Container) Child() error {
 		return failf("mount /proc: %w", err)
 	}
 
+	const path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	env := []string{
-		"PATH=/bin:/usr/bin:/sbin:/usr/sbin",
+		"PATH=" + path,
 		"HOME=/root",
 	}
 
-	return failf("execute %q in container rootfs %q: %w", c.Cmd[0], c.Rootfs, syscall.Exec(c.Cmd[0], c.Cmd, env))
+	executable := c.Cmd[0]
+	if !strings.ContainsRune(executable, '/') {
+		if err := os.Setenv("PATH", path); err != nil {
+			return failf("set command search path inside the container: %w", err)
+		}
+
+		var err error
+		executable, err = exec.LookPath(executable)
+		if err != nil {
+			return failf("locate command %q in container rootfs %q: %w", c.Cmd[0], c.Rootfs, err)
+		}
+	}
+
+	return failf("execute %q in container rootfs %q: %w", executable, c.Rootfs, syscall.Exec(executable, c.Cmd, env))
 }
 
 func Init(resources Cgroup) *Container {
@@ -116,7 +131,7 @@ func Init(resources Cgroup) *Container {
 }
 
 func (c *Container) Run() error {
-
+	useImageCommand := c.Image != "" && len(c.Cmd) == 0
 	limits, err := c.Cgroup.limits()
 	if err != nil {
 		return err
@@ -133,10 +148,13 @@ func (c *Container) Run() error {
 	}
 
 	if c.Image != "" {
-		c.Rootfs, err = prepareRootfs(c.Image, c.Name)
-		if err != nil {
+		if err := c.prepareRootfs(); err != nil {
 			return err
 		}
+	}
+
+	if len(c.Cmd) == 0 {
+		return failf("run container: missing command")
 	}
 
 	home, err := os.UserHomeDir()
@@ -154,9 +172,6 @@ func (c *Container) Run() error {
 	defer func() { reportCleanup(os.RemoveAll(c.Dir)) }() // throw away the container's changes on exit
 
 	cmd := exec.Command("/proc/self/exe", c.childArgs()...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: syscall.CLONE_NEWUTS |
@@ -174,6 +189,25 @@ func (c *Container) Run() error {
 		},
 		GidMappingsEnableSetgroups: false,
 	}
+
+	if useImageCommand {
+		executable, err := os.Executable()
+		if err != nil {
+			return failf("locate Capsule executable for rootless image startup: %w", err)
+		}
+		args := []string{
+			"--map-auto", "--map-root-user", "--mount", "--uts", "--ipc", "--net",
+			"--pid", "--fork", "--kill-child", "--forward-signals", "--propagation", "unchanged",
+			"--", executable,
+		}
+
+		cmd = exec.Command("unshare", append(args, c.childArgs()...)...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
 
 	if cg != "" {
 		f, err := os.Open(cg)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,46 +16,92 @@ import (
 
 var validName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
-func prepareRootfs(image, containerName string) (string, error) {
+func (c *Container) prepareRootfs() error {
+	image := c.Image
 	name, tag, _ := strings.Cut(image, ":")
 	if tag == "" {
 		tag = "latest"
 	}
 	if !validName.MatchString(name) || !validName.MatchString(tag) {
-		return "", failf("invalid image %q: expected name[:tag]", image)
+		return failf("invalid image %q: expected name[:tag]", image)
 	}
-	if !validName.MatchString(containerName) {
-		return "", failf("invalid container name %q", containerName)
+	if !validName.MatchString(c.Name) {
+		return failf("invalid container name %q", c.Name)
 	}
 
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", failf("resolve home directory for image storage: %w", err)
+		return failf("resolve home directory for image storage: %w", err)
 	}
-	
+
 	storageDir := filepath.Join(home, ".local", "share", "capsule", "storage")
-	source := filepath.Join(storageDir, "images", name, tag, "rootfs")
+	tagDir := filepath.Join(storageDir, "images", name, tag)
+	source := filepath.Join(tagDir, "oci", "rootfs")
+	command := c.Cmd
+
+	if len(command) > 0 {
+		legacy := filepath.Join(tagDir, "rootfs")
+		if _, err := os.Stat(legacy); err == nil {
+			source = legacy
+		} else if !os.IsNotExist(err) {
+			return failf("inspect cached rootfs for %q: %w", image, err)
+		}
+	}
+
 	if err := ensureImage(image, source); err != nil {
-		return "", err
+		return err
 	}
-	containerDir := filepath.Join(storageDir, "containers", containerName)
+
+	if len(command) == 0 {
+		command, err = readImageCommand(image, filepath.Join(filepath.Dir(source), "config.json"))
+		if err != nil {
+			return err
+		}
+	}
+
+	containerDir := filepath.Join(storageDir, "containers", c.Name)
 	if err := os.MkdirAll(filepath.Dir(containerDir), 0755); err != nil {
-		return "", failf("create container storage for image %q: %w", image, err)
+		return failf("create container storage for image %q: %w", image, err)
 	}
+
 	if err := os.Mkdir(containerDir, 0755); err != nil {
-		return "", failf("create directory for container %q: %w", containerName, err)
+		return failf("create directory for container %q: %w", c.Name, err)
 	}
 
 	rootfs := filepath.Join(containerDir, "rootfs")
 	if err := os.Mkdir(rootfs, 0755); err != nil {
 		reportCleanup(os.RemoveAll(containerDir))
-		return "", failf("create container rootfs: %w", err)
+		return failf("create container rootfs: %w", err)
 	}
+
 	if err := runImageTool("cp", "-a", source+"/.", rootfs); err != nil {
 		reportCleanup(os.RemoveAll(containerDir))
-		return "", fmt.Errorf("copy rootfs for image %q: %w", image, err)
+		return fmt.Errorf("copy rootfs for image %q: %w", image, err)
 	}
-	return rootfs, nil
+
+	c.Rootfs = rootfs
+	c.Cmd = command
+
+	return nil
+}
+
+func readImageCommand(image, path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, failf("read cached image config for %q: %w", image, err)
+	}
+
+	var config v1.Config
+	if err := json.Unmarshal(data, &config); err != nil {
+		return nil, failf("decode cached image config for %q at %q: %w", image, path, err)
+	}
+
+	command := append(config.Entrypoint, config.Cmd...)
+	if len(command) == 0 || command[0] == "" {
+		return nil, failf("image %q has no default command in %q; supply a command after the image name", image, path)
+	}
+
+	return command, nil
 }
 
 func runImageTool(name string, args ...string) error {
@@ -74,9 +121,19 @@ func pullImage(ref, rootfs string) error {
 	if err != nil {
 		return failf("pull image %q for linux/%s: %w", ref, runtime.GOARCH, err)
 	}
-	
-	if _, err := img.ConfigFile(); err != nil {
+
+	config, err := img.ConfigFile()
+	if err != nil {
 		return failf("read image config for %q: %w", ref, err)
+	}
+
+	data, err := json.Marshal(config.Config)
+	if err != nil {
+		return failf("encode image config for %q: %w", ref, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(filepath.Dir(rootfs), "config.json"), data, 0644); err != nil {
+		return failf("write image config for %q: %w", ref, err)
 	}
 
 	file, err := os.CreateTemp("", "capsule-*.tar")
@@ -108,11 +165,13 @@ func ensureImage(image, rootfs string) error {
 		}
 		return nil
 	}
+
 	if !os.IsNotExist(err) {
 		return failf("inspect cached rootfs for %q: %w", image, err)
 	}
 
-	parent := filepath.Dir(rootfs)
+	imageDir := filepath.Dir(rootfs)
+	parent := filepath.Dir(imageDir)
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return failf("create image cache for %q: %w", image, err)
 	}
@@ -134,13 +193,13 @@ func ensureImage(image, rootfs string) error {
 		return err
 	}
 
-	if err := os.Rename(stagedRootfs, rootfs); err != nil {
+	if err := os.Rename(stage, imageDir); err != nil {
 		// A concurrent pull may have already published the same image.
 		if info, statErr := os.Stat(rootfs); statErr == nil && info.IsDir() {
 			return nil
 		}
 		return failf("publish cached rootfs for %q: %w", image, err)
 	}
-	
+
 	return nil
 }

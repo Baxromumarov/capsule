@@ -8,10 +8,13 @@ Use a Linux host with user namespaces and rootless OverlayFS support. The build 
 
 ```sh
 make build
+./capsule run nginx
 ./capsule run --memory=64m alpine /bin/sh
 ```
 
-Place Capsule flags before the image name. Everything after the image is the container command and its arguments.
+Place Capsule flags before the image name. Capsule uses the image's entrypoint and default arguments when you omit the command. An explicit command after the image name replaces that default.
+
+Running an image's default command uses `unshare` with subordinate UID and GID ranges configured for your user, so services such as nginx can switch to their worker accounts.
 
 Capsule reports startup failures on stderr with the Go file and line in the build you are running, the failed operation, and its cause. Once the container command runs, its exit status passes through to the shell.
 

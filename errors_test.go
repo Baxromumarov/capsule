@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-func TestMissingCommand(t *testing.T) {
-	_, err := parseRun([]string{"alpine"})
+func TestMissingImage(t *testing.T) {
+	_, err := parseRun(nil)
 	if !errors.Is(err, ErrWrongInputUsage) || !regexp.MustCompile(`main\.go:[0-9]+:`).MatchString(err.Error()) {
 		t.Fatalf("expected a located usage error, got %v", err)
 	}
