@@ -10,14 +10,14 @@ import (
 )
 
 var (
-	ErrWrongInputUsage = errors.New("usage: capsule run [resource flags] <rootfs> <cmd...>")
+	ErrWrongInputUsage = errors.New("usage: capsule run [resource flags] <image name> <cmd...>")
 	ErrBadChildArg     = errors.New("bad child arguments")
 )
 
-// ./capsule run rootfs /bin/bash
+// ./capsule run {docker hub image name} {command,ex=/bin/bash}
 func main() {
 
-	if len(os.Args) < 2 {
+	if len(os.Args) < 1 {
 		fmt.Fprintln(os.Stderr, ErrWrongInputUsage)
 		os.Exit(1)
 	}
@@ -85,20 +85,24 @@ func parseRun(args []string) (*Container, error) {
 	}
 
 	args = flags.Args()
-	if len(args) < 2 {
+	if len(args) < 1 {
 		return nil, ErrWrongInputUsage
 	}
 
-	rootfs, err := filepath.Abs(args[0])
+	c := Init(resources)
+
+	if err := ensureImage(args[0], filepath.Join(storageDir, "images")); err != nil {
+		return nil, err
+	}
+	// image name is the first arg
+	rootfs, err := prepareRootfs(args[0], c.Name)
 	if err != nil {
 		return nil, err
 	}
+	c.Rootfs = rootfs
+	c.Cmd = args[1:]
 
-	return &Container{
-		Rootfs: rootfs,
-		Cmd:    args[1:],
-		Cgroup: resources,
-	}, nil
+	return c, nil
 }
 
 // ./capsule child <rootfs> <dir> <cmd...>
@@ -107,9 +111,10 @@ func parseChild(args []string) (*Container, error) {
 		return nil, ErrBadChildArg
 	}
 
-	return &Container{
-		Rootfs: args[0],
-		Dir:    args[1],
-		Cmd:    args[2:],
-	}, nil
+	c := Init(Cgroup{})
+	c.Rootfs = args[0]
+	c.Dir = args[1]
+	c.Cmd = args[2:]
+
+	return c, nil
 }

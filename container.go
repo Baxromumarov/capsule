@@ -1,19 +1,37 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"time"
+)
+
+type State string
+
+const (
+	StateRunning    State = "running"
+	StateStopped    State = "stopped"
+	StatePaused     State = "paused"
+	StateRestarting State = "restarting"
 )
 
 type Container struct {
-	Name   string
-	Rootfs string
-	Dir    string // holds upper/ work/ merged/
-	Cmd    []string
-	Cgroup
+	ID        string    `json:"id"`
+	DisplayID string    `json:"display_id"`
+	Name      string    `json:"name"`
+	Rootfs    string    `json:"rootfs"`
+	Dir       string    `json:"dir"` // holds upper/ work/ merged/
+	Pid       uint64    `json:"pid"`
+	PidStart  uint64    `json:"pid_start"` // guards against PID reuse
+	Cmd       []string  `json:"cmd"`
+	Created   time.Time `json:"created"`
+	ExitCode  *int      `json:"exit_code"`
+	State     State     `json:"state"`
+	Cgroup    `json:"cgroup"`
 }
 
 func (c *Container) Upper() string  { return filepath.Join(c.Dir, "upper") }
@@ -82,13 +100,23 @@ func (c *Container) Child() error {
 	return fmt.Errorf("exec %s: %w", c.Cmd[0], syscall.Exec(c.Cmd[0], c.Cmd, env))
 }
 
+func Init(resources Cgroup) *Container {
+	id := GenerateID()
+
+	return &Container{
+		ID:        id,
+		DisplayID: id[:8],
+		Name:      GenerateName(),
+		Cgroup:    resources,
+	}
+}
+
 func (c *Container) Run() error {
 	limits, err := c.Cgroup.limits()
 	if err != nil {
 		return err
 	}
-	
-	c.Name = fmt.Sprintf("capsule-%d", os.Getpid())
+
 	cg, err := c.setCGroup(limits)
 	if err != nil {
 		if c.Cgroup != (Cgroup{}) {
@@ -146,7 +174,30 @@ func (c *Container) Run() error {
 		cmd.SysProcAttr.CgroupFD = int(f.Fd())
 	}
 
+	c.State = StateRunning
+
+	// record the new container info in json
+	if err := c.save(); err != nil {
+		return err
+	}
+
 	return cmd.Run()
+}
+
+func (c *Container) save() error {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+
+	if err := os.WriteFile(
+		filepath.Join(c.Dir, fmt.Sprintf("%s.json", c.Name)),
+		data,
+		0o644,
+	); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (c *Container) childArgs() []string {

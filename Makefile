@@ -4,10 +4,10 @@ build:
 	go build -o capsule .
 
 gen-root-dir:
-	mkdir -p container-rootfs
+	mkdir -p alpine
 	id=$$(podman create docker.io/library/alpine:latest) && \
-	podman export $$id | tar -C container-rootfs -xf - ; \
+	podman export $$id | tar -C alpine -xf - ; \
 	podman rm $$id
 
 clean:
-	rm -rf capsule container-rootfs
+	rm -rf capsule alpine

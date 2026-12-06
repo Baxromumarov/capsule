@@ -12,12 +12,12 @@ import (
 )
 
 type Cgroup struct {
-	Memory     string
-	MemorySwap string
-	CPU        string
-	CPUShares  string
-	CPUSet     string
-	PIDsLimit  string
+	Memory     string `json:"memory"`
+	MemorySwap string `json:"memory_swap"`
+	CPU        string `json:"cpu"`
+	CPUShares  string `json:"cpu_shares"`
+	CPUSet     string `json:"cpu_set"`
+	PIDsLimit  string `json:"pids_limit"`
 }
 
 // Size suffixes use powers of 1024, as in --memory=512m.
