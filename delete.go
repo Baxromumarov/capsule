@@ -15,10 +15,12 @@ func deleteContainer(id string) error {
 	if err != nil {
 		return err
 	}
+
 	dataDir, err := capsuleDir()
 	if err != nil {
 		return err
 	}
+
 	instance := match.instanceName()
 	if !validName.MatchString(match.ID) || !validName.MatchString(instance) {
 		return failf("invalid stored paths for container %q", id)
@@ -33,17 +35,16 @@ func deleteContainer(id string) error {
 		return err
 	}
 
-	for _, path := range []string{
+	paths := []string{
 		filepath.Join("containers", instance),
 		filepath.Join("storage", "containers", instance),
-	} {
+		filepath.Join("state", match.ID+".json"),
+	}
+
+	for _, path := range paths {
 		if err := root.RemoveAll(path); err != nil {
 			return failf("remove container %q files at %q: %w", id, path, err)
 		}
-	}
-
-	if err := root.Remove(filepath.Join("state", match.ID+".json")); err != nil && !os.IsNotExist(err) {
-		return failf("remove metadata for container %q: %w", id, err)
 	}
 
 	return nil

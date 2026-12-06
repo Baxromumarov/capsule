@@ -66,11 +66,9 @@ func loadContainers(dataDir string) ([]Container, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
+
 		path := filepath.Join(stateDir, entry.Name())
 		data, err := os.ReadFile(path)
-		if os.IsNotExist(err) {
-			continue
-		}
 		if err != nil {
 			return nil, failf("read container metadata: %w", err)
 		}
@@ -83,10 +81,7 @@ func loadContainers(dataDir string) ([]Container, error) {
 	}
 
 	slices.SortFunc(records, func(a, b Container) int {
-		if order := a.Created.Compare(b.Created); order != 0 {
-			return order
-		}
-		return strings.Compare(a.ID, b.ID)
+		return a.Created.Compare(b.Created)
 	})
 
 	return records, nil

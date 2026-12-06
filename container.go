@@ -10,8 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -271,11 +269,13 @@ func (c *Container) Run() error {
 
 	c.State = StateRunning
 	c.Created = time.Now()
-	if err := c.save(filepath.Join(dataDir, "state")); err != nil {
+	record, err := c.createRecord(filepath.Join(dataDir, "state"))
+	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return err
 	}
+	defer record.Close()
 	fmt.Fprintln(os.Stdout, backgroundStarted+c.shortID())
 
 	waitErr := cmd.Wait()
@@ -285,7 +285,7 @@ func (c *Container) Run() error {
 		c.ExitCode = &exitCode
 	}
 
-	saveErr := c.save(filepath.Join(dataDir, "state"))
+	saveErr := c.save(record)
 	if waitErr != nil {
 		reportCleanup(saveErr)
 		if _, ok := waitErr.(*exec.ExitError); ok {
@@ -296,46 +296,37 @@ func (c *Container) Run() error {
 	return saveErr
 }
 
-func (c *Container) save(dir string) error {
+func (c *Container) createRecord(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, failf("create container metadata directory: %w", err)
+	}
+
+	file, err := os.OpenFile(filepath.Join(dir, c.ID+".json"), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, failf("create metadata file for %q: %w", c.Name, err)
+	}
+	
+	if err := c.save(file); err != nil {
+		reportCleanup(file.Close())
+		reportCleanup(os.Remove(file.Name()))
+		return nil, err
+	}
+	return file, nil
+}
+
+func (c *Container) save(file *os.File) error {
 	data, err := json.Marshal(c)
 	if err != nil {
 		return failf("encode metadata for %q: %w", c.Name, err)
 	}
-
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return failf("create container metadata directory: %w", err)
+	
+	if _, err := file.WriteAt(data, 0); err != nil {
+		return failf("write metadata for %q: %w", c.Name, err)
 	}
 
-	file, err := os.CreateTemp(dir, ".state-")
-	if err != nil {
-		return failf("create metadata file for %q: %w", c.Name, err)
+	if err := file.Truncate(int64(len(data))); err != nil {
+		return failf("set metadata length for %q: %w", c.Name, err)
 	}
-	defer os.Remove(file.Name())
-
-	_, writeErr := file.Write(data)
-	closeErr := file.Close()
-	if writeErr != nil {
-		return failf("write metadata for %q: %w", c.Name, writeErr)
-	}
-
-	if closeErr != nil {
-		return failf("close metadata for %q: %w", c.Name, closeErr)
-	}
-
-	path := filepath.Join(dir, c.ID+".json")
-	if c.State == StateStopped {
-		// Replace only an existing record so a concurrent delete stays deleted.
-		err = unix.Renameat2(unix.AT_FDCWD, file.Name(), unix.AT_FDCWD, path, unix.RENAME_EXCHANGE)
-		if os.IsNotExist(err) {
-			return nil
-		}
-	} else {
-		err = os.Rename(file.Name(), path)
-	}
-	if err != nil {
-		return failf("publish metadata for %q: %w", c.Name, err)
-	}
-
 	return nil
 }
 
@@ -346,13 +337,16 @@ func (c *Container) childCommand(useImageCommand bool) (*exec.Cmd, error) {
 		if err != nil {
 			return nil, failf("locate Capsule executable for rootless image startup: %w", err)
 		}
+
 		options := []string{
 			"--map-auto", "--map-root-user", "--mount", "--uts", "--ipc", "--net",
 			"--pid", "--fork", "--kill-child", "--forward-signals", "--propagation", "unchanged",
 			"--", executable,
 		}
+
 		cmd := exec.Command("unshare", append(options, args...)...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
+
 		return cmd, nil
 	}
 

@@ -161,35 +161,17 @@ func ensureImage(image, rootfs string) error {
 	}
 
 	imageDir := filepath.Dir(rootfs)
-	parent := filepath.Dir(imageDir)
-	if err := os.MkdirAll(parent, 0755); err != nil {
+	if err := os.MkdirAll(imageDir, 0755); err != nil {
 		return failf("create image cache for %q: %w", image, err)
 	}
-
-	stage, err := os.MkdirTemp(parent, ".pull-")
-	if err != nil {
-		return failf("create staging directory for %q: %w", image, err)
+	if err := os.Mkdir(rootfs, 0755); err != nil {
+		return failf("create cached rootfs for %q: %w", image, err)
 	}
-	defer func() { reportCleanup(os.RemoveAll(stage)) }()
 
 	fmt.Fprintln(os.Stderr, "Pulling image:", image)
-
-	stagedRootfs := filepath.Join(stage, "rootfs")
-	if err := os.Mkdir(stagedRootfs, 0755); err != nil {
-		return failf("create staged rootfs for %q: %w", image, err)
-	}
-
-	if err := pullImage(image, stagedRootfs); err != nil {
+	if err := pullImage(image, rootfs); err != nil {
+		reportCleanup(os.RemoveAll(rootfs))
 		return err
 	}
-
-	if err := os.Rename(stage, imageDir); err != nil {
-		// A concurrent pull may have already published the same image.
-		if info, statErr := os.Stat(rootfs); statErr == nil && info.IsDir() {
-			return nil
-		}
-		return failf("publish cached rootfs for %q: %w", image, err)
-	}
-
 	return nil
 }

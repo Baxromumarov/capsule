@@ -20,8 +20,18 @@ func execContainer(id string, command []string) error {
 		"--user", "--mount", "--uts", "--ipc", "--net", "--pid",
 		"--preserve-credentials", "--root", "--wdns=/", "--",
 	}
+
 	cmd := exec.Command("nsenter", append(args, command...)...)
-	cmd.Env = []string{"PATH=" + path, "HOME=/root", "TERM=" + os.Getenv("TERM")}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+
+	cmd.Env = []string{
+		"PATH=" + path,
+		"HOME=/root",
+		"TERM=" + os.Getenv("TERM"),
+	}
+
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
 	return cmd.Run()
 }
