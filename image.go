@@ -18,16 +18,19 @@ var validName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 func (c *Container) prepareRootfs() error {
 	image := c.Image
-	name, tag, _ := strings.Cut(image, ":")
-	if tag == "" {
-		tag = "latest"
+	name, tag, tagged := strings.Cut(image, ":")
+	if !tagged {
+		tag = "alpine"
 	}
+
 	if !validName.MatchString(name) || !validName.MatchString(tag) {
 		return failf("invalid image %q: expected name[:tag]", image)
 	}
+
 	if !validName.MatchString(c.Name) {
 		return failf("invalid container name %q", c.Name)
 	}
+	image = name + ":" + tag
 
 	dataDir, err := capsuleDir()
 	if err != nil {

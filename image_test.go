@@ -13,23 +13,30 @@ func TestImageCommand(t *testing.T) {
 
 	t.Setenv("HOME", imageHome)
 
-	imageDir := filepath.Join(imageHome, ".local", "share", "capsule", "storage", "images", "nginx", "latest", "oci")
-	if err := os.MkdirAll(filepath.Join(imageDir, "rootfs"), 0755); err != nil {
-		t.Fatal(err)
+	cache := filepath.Join(imageHome, ".local", "share", "capsule", "storage", "images", "nginx")
+	for _, tag := range []string{"alpine", "latest"} {
+		rootfs := filepath.Join(cache, tag, "oci", "rootfs")
+		if err := os.MkdirAll(rootfs, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rootfs, "tag"), []byte(tag), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	configPath := filepath.Join(imageDir, "config.json")
+	configPath := filepath.Join(cache, "alpine", "oci", "config.json")
 	if err := os.WriteFile(configPath, []byte(`{"Entrypoint":["/docker-entrypoint.sh"],"Cmd":["nginx","-g","daemon off;"]}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 
 	tests := []struct {
 		name string
+		tag  string
 		args []string
 		want []string
 	}{
-		{"default", []string{"nginx"}, []string{"/docker-entrypoint.sh", "nginx", "-g", "daemon off;"}},
-		{"explicit", []string{"nginx", "/bin/sh", "-c", "exit 7"}, []string{"/bin/sh", "-c", "exit 7"}},
+		{"default", "alpine", []string{"nginx"}, []string{"/docker-entrypoint.sh", "nginx", "-g", "daemon off;"}},
+		{"explicit", "latest", []string{"nginx:latest", "/bin/sh", "-c", "exit 7"}, []string{"/bin/sh", "-c", "exit 7"}},
 	}
 
 	for _, test := range tests {
@@ -46,6 +53,10 @@ func TestImageCommand(t *testing.T) {
 
 			if !slices.Equal(container.Cmd, test.want) {
 				t.Fatalf("command = %q, want %q", container.Cmd, test.want)
+			}
+			tag, err := os.ReadFile(filepath.Join(container.Rootfs, "tag"))
+			if err != nil || string(tag) != test.tag {
+				t.Fatalf("copied cache tag = %q, want %q (error: %v)", tag, test.tag, err)
 			}
 		})
 	}

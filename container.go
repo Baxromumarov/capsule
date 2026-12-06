@@ -195,7 +195,7 @@ func (c *Container) Run() error {
 		if c.Cgroup != (Cgroup{}) {
 			return err
 		}
-		fmt.Fprintln(os.Stderr, "capsule: running without limits:", err)
+		// fmt.Fprintln(os.Stderr, "capsule: running without limits:", err)
 	} else {
 		defer func() { reportCleanup(os.Remove(cg)) }()
 	}

@@ -17,6 +17,8 @@ make build
 
 Place Capsule flags before the image name. Capsule runs the command in the background and uses the image default when you omit the command.
 
+An untagged image name uses the `:alpine` tag. Use an explicit tag for images that publish a different variant, such as `redis:latest`.
+
 Running an image's default command uses `unshare` with subordinate UID and GID ranges configured for your user. `exec` uses `nsenter` to run a command in a running container's namespaces and filesystem.
 
 `ps` and `list` display saved status records. `logs` prints the app's saved stdout and stderr. `delete` force-stops the container and removes its files, log, and status record. Use the short ID from `ps` or the full ID.
