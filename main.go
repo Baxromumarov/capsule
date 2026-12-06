@@ -38,9 +38,12 @@ func main() {
 		if c, err = parseChild(os.Args[2:]); err == nil {
 			err = c.Child()
 		}
-	case "list":
-		sadFace()
-		err = failf("command %q is not implemented", os.Args[1])
+	case "ps", "list":
+		if len(os.Args) != 2 {
+			err = failf("usage: capsule %s", os.Args[1])
+		} else {
+			err = listContainers(os.Stdout)
+		}
 	case "delete":
 		sadFace()
 		err = failf("command %q is not implemented", os.Args[1])
@@ -120,6 +123,10 @@ func parseRun(args []string) (*Container, error) {
 
 // ./capsule child <rootfs> <dir> <cmd...>
 func parseChild(args []string) (*Container, error) {
+	reportPID := len(args) > 0 && args[0] == "--report-pid"
+	if reportPID {
+		args = args[1:]
+	}
 	if len(args) < 3 || args[0] == "" || args[1] == "" || args[2] == "" {
 		return nil, failf("%w: expected rootfs, working directory and command", ErrBadChildArg)
 	}
@@ -128,6 +135,7 @@ func parseChild(args []string) (*Container, error) {
 	c.Rootfs = args[0]
 	c.Dir = args[1]
 	c.Cmd = args[2:]
+	c.reportPID = reportPID
 
 	return c, nil
 }

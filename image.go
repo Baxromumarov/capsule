@@ -59,7 +59,7 @@ func (c *Container) prepareRootfs() error {
 		}
 	}
 
-	containerDir := filepath.Join(storageDir, "containers", c.Name)
+	containerDir := filepath.Join(storageDir, "containers", c.instanceName())
 	if err := os.MkdirAll(filepath.Dir(containerDir), 0755); err != nil {
 		return failf("create container storage for image %q: %w", image, err)
 	}

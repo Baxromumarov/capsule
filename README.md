@@ -18,6 +18,8 @@ Running an image's default command uses `unshare` with subordinate UID and GID r
 
 Capsule reports startup failures on stderr with the Go file and line in the build you are running, the failed operation, and its cause. Once the container command runs, its exit status passes through to the shell.
 
+Run `./capsule ps` to see running and stopped containers with their short IDs, names, and host PIDs. Capsule keeps the status records after the containers exit.
+
 ## Resource limits
 
 Capsule supports `--memory`, `--memory-swap`, `--cpus`, `--cpu-shares`, `--cpuset-cpus`, and `--pids-limit`. Explicit limits require cgroup v2 and the corresponding delegated controllers. Capsule requests delegation automatically through the systemd user manager. If a requested limit cannot be applied, startup fails.

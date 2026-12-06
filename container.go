@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -29,12 +30,52 @@ type Container struct {
 	Dir       string    `json:"dir"` // holds upper/ work/ merged/
 	Pid       uint64    `json:"pid"`
 	PidStart  uint64    `json:"pid_start"` // guards against PID reuse
+	BootID    string    `json:"boot_id,omitempty"`
 	Cmd       []string  `json:"cmd"`
 	Created   time.Time `json:"created"`
 	ExitCode  *int      `json:"exit_code"`
 	State     State     `json:"state"`
 	Cgroup    `json:"cgroup"`
+	reportPID bool
 }
+
+type processIdentity struct {
+	pid   uint64
+	start uint64
+}
+
+func readProcess(path string) (processIdentity, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return processIdentity{}, failf("read process identity: %w", err)
+	}
+
+	stat := string(data)
+	pid, _, _ := strings.Cut(stat, " (")
+	end := strings.LastIndexByte(stat, ')')
+	if end == -1 {
+		return processIdentity{}, failf("parse process identity from %q: missing process name", path)
+	}
+
+	fields := strings.Fields(stat[end+1:])
+
+	if len(fields) <= 19 {
+		return processIdentity{}, failf("parse process identity from %q: missing start time", path)
+	}
+
+	id, pidErr := strconv.ParseUint(pid, 10, 64)
+	start, startErr := strconv.ParseUint(fields[19], 10, 64)
+	if pidErr != nil || startErr != nil {
+		return processIdentity{}, failf("parse process identity from %q: invalid PID or start time", path)
+	}
+
+	return processIdentity{
+		pid:   id,
+		start: start,
+	}, nil
+}
+
+func (c *Container) instanceName() string { return c.Name + "-" + c.DisplayID }
 
 func (c *Container) Upper() string  { return filepath.Join(c.Dir, "upper") }
 func (c *Container) Work() string   { return filepath.Join(c.Dir, "work") }
@@ -44,6 +85,20 @@ func (c *Container) Child() error {
 	if len(c.Cmd) == 0 {
 		return failf("start child: missing command")
 	}
+	
+	var startup *os.File
+	var identity processIdentity
+	if c.reportPID {
+		startup = os.NewFile(3, "container startup pipe")
+		defer startup.Close()
+
+		var err error
+		identity, err = readProcess("/proc/self/stat")
+		if err != nil {
+			return err
+		}
+	}
+	
 	fmt.Printf("Container PID: %d\n", os.Getpid())
 
 	if err := syscall.Sethostname([]byte("capsule")); err != nil {
@@ -116,6 +171,14 @@ func (c *Container) Child() error {
 		}
 	}
 
+	if startup != nil {
+		if _, err := fmt.Fprintln(startup, identity.pid, identity.start); err != nil {
+			return failf("report container PID to launcher: %w", err)
+		}
+		if err := startup.Close(); err != nil {
+			return failf("close container startup pipe: %w", err)
+		}
+	}
 	return failf("execute %q in container rootfs %q: %w", executable, c.Rootfs, syscall.Exec(executable, c.Cmd, env))
 }
 
@@ -162,7 +225,8 @@ func (c *Container) Run() error {
 		return failf("resolve home directory for container %q: %w", c.Name, err)
 	}
 
-	c.Dir = filepath.Join(home, ".local/share/capsule/containers", c.Name)
+	dataDir := filepath.Join(home, ".local/share/capsule")
+	c.Dir = filepath.Join(dataDir, "containers", c.instanceName())
 
 	for _, d := range []string{c.Upper(), c.Work(), c.Merged()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -220,41 +284,92 @@ func (c *Container) Run() error {
 		cmd.SysProcAttr.CgroupFD = int(f.Fd())
 	}
 
-	c.State = StateRunning
+	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return failf("read boot ID for container metadata: %w", err)
+	}
+	
+	c.BootID = strings.TrimSpace(string(bootID))
+	startup, childStartup, err := os.Pipe()
+	if err != nil {
+		return failf("create container startup pipe: %w", err)
+	}
+	defer startup.Close()
 
-	// record the new container info in json
-	if err := c.save(); err != nil {
+	cmd.ExtraFiles = []*os.File{childStartup}
+
+	startErr := cmd.Start()
+	reportCleanup(childStartup.Close())
+	if startErr != nil {
+		return failf("start namespaced child for %q (command %q): %w", c.Name, c.Cmd[0], startErr)
+	}
+
+	if _, err := fmt.Fscan(startup, &c.Pid, &c.PidStart); err != nil {
+		if waitErr := cmd.Wait(); waitErr != nil {
+			return waitErr
+		}
+		return failf("read startup PID for %q: %w", c.Name, err)
+	}
+	
+	c.State = StateRunning
+	c.Created = time.Now()
+	if err := c.save(filepath.Join(dataDir, "state")); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		return err
 	}
 
-	if err := cmd.Start(); err != nil {
-		return failf("start namespaced child for %q (command %q): %w", c.Name, c.Cmd[0], err)
+	waitErr := cmd.Wait()
+	c.State = StateStopped
+	if cmd.ProcessState != nil {
+		exitCode := cmd.ProcessState.ExitCode()
+		c.ExitCode = &exitCode
 	}
-	if err := cmd.Wait(); err != nil {
-		if _, ok := err.(*exec.ExitError); ok {
-			return err
+	
+	saveErr := c.save(filepath.Join(dataDir, "state"))
+	if waitErr != nil {
+		reportCleanup(saveErr)
+		if _, ok := waitErr.(*exec.ExitError); ok {
+			return waitErr
 		}
-		return failf("wait for container %q: %w", c.Name, err)
+		return failf("wait for container %q: %w", c.Name, waitErr)
 	}
-	return nil
+	return saveErr
 }
 
-func (c *Container) save() error {
+func (c *Container) save(dir string) error {
 	data, err := json.Marshal(c)
 	if err != nil {
 		return failf("encode metadata for %q: %w", c.Name, err)
 	}
 
-	if err := os.WriteFile(
-		filepath.Join(c.Dir, fmt.Sprintf("%s.json", c.Name)),
-		data,
-		0o644,
-	); err != nil {
-		return failf("write metadata for %q: %w", c.Name, err)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return failf("create container metadata directory: %w", err)
 	}
+	
+	file, err := os.CreateTemp(dir, ".state-")
+	if err != nil {
+		return failf("create metadata file for %q: %w", c.Name, err)
+	}
+	defer os.Remove(file.Name())
+	
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return failf("write metadata for %q: %w", c.Name, writeErr)
+	}
+	
+	if closeErr != nil {
+		return failf("close metadata for %q: %w", c.Name, closeErr)
+	}
+
+	if err := os.Rename(file.Name(), filepath.Join(dir, c.ID+".json")); err != nil {
+		return failf("publish metadata for %q: %w", c.Name, err)
+	}
+
 	return nil
 }
 
 func (c *Container) childArgs() []string {
-	return append([]string{"child", c.Rootfs, c.Dir}, c.Cmd...)
+	return append([]string{"child", "--report-pid", c.Rootfs, c.Dir}, c.Cmd...)
 }
