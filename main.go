@@ -37,6 +37,10 @@ func main() {
 		if c, err = parseChild(os.Args[2:]); err == nil {
 			err = c.Child()
 		}
+	case "list":
+		sadFace()
+	case "delete":
+		sadFace()
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -50,6 +54,10 @@ func main() {
 		os.Exit(1)
 	}
 
+}
+
+func sadFace() {
+	fmt.Fprintln(os.Stdout, string([]byte("Not implemented yet 😭😢")))
 }
 
 // ./capsule run <rootfs> <cmd...>
