@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -11,11 +10,11 @@ import (
 func runDelegated(resources Cgroup, runArgs []string) error {
 	systemdRun, err := exec.LookPath("systemd-run")
 	if err != nil {
-		return fmt.Errorf("resource flags require systemd cgroup delegation: %w", err)
+		return failf("resource flags require systemd cgroup delegation: %w", err)
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return err
+		return failf("locate Capsule executable for delegation: %w", err)
 	}
 	args := []string{
 		"systemd-run", "--user", "--wait", "--collect", "--quiet", "--pty", "--pipe",
@@ -23,7 +22,5 @@ func runDelegated(resources Cgroup, runArgs []string) error {
 		"--property=Delegate=" + strings.Join(resources.controllers(), " "),
 		"--property=DelegateSubgroup=capsule-launcher", "--", executable, "run-delegated",
 	}
-	return syscall.Exec(systemdRun, append(args, runArgs...), os.Environ())
+	return failf("execute %q for cgroup delegation: %w", systemdRun, syscall.Exec(systemdRun, append(args, runArgs...), os.Environ()))
 }
-
-

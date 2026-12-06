@@ -4,9 +4,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"syscall"
 )
 
 var (
@@ -17,8 +18,8 @@ var (
 // ./capsule run {docker hub image name} {command,ex=/bin/bash}
 func main() {
 
-	if len(os.Args) < 1 {
-		fmt.Fprintln(os.Stderr, ErrWrongInputUsage)
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "capsule:", failf("%w", ErrWrongInputUsage))
 		os.Exit(1)
 	}
 
@@ -37,16 +38,22 @@ func main() {
 		if c, err = parseChild(os.Args[2:]); err == nil {
 			err = c.Child()
 		}
-	case "list":
-		sadFace()
-	case "delete":
-		sadFace()
+	case "list", "delete":
+		err = failf("command %q is not implemented", os.Args[1])
 	default:
-		err = fmt.Errorf("unknown command %q", os.Args[1])
+		err = failf("unknown command %q; %w", os.Args[1], ErrWrongInputUsage)
 	}
 
 	if err != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		// Only the workload returns an unwrapped exit error. Helpers carry operation context.
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				fmt.Fprintf(os.Stderr, "capsule: container terminated by %s\n", status.Signal())
+				os.Exit(128 + int(status.Signal()))
+			}
 			os.Exit(exitErr.ExitCode())
 		}
 
@@ -70,8 +77,15 @@ func parseRun(args []string) (*Container, error) {
 	flags.StringVar(&resources.CPUShares, "cpu-shares", "", "relative CPU shares, 2 through 262144")
 	flags.StringVar(&resources.CPUSet, "cpuset-cpus", "", "allowed CPU IDs or ranges, e.g. 0,2-3")
 	flags.StringVar(&resources.PIDsLimit, "pids-limit", "", "maximum number of tasks, or -1 for unlimited (default 32)")
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
 	if err := flags.Parse(args); err != nil {
-		return nil, err
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(os.Stderr)
+			fmt.Fprintln(os.Stderr, ErrWrongInputUsage)
+			flags.PrintDefaults()
+		}
+		return nil, failf("parse run options: %w", err)
 	}
 
 	var empty string
@@ -81,25 +95,17 @@ func parseRun(args []string) (*Container, error) {
 		}
 	})
 	if empty != "" {
-		return nil, fmt.Errorf("--%s requires a value", empty)
+		return nil, failf("--%s requires a value", empty)
 	}
 
 	args = flags.Args()
-	if len(args) < 1 {
-		return nil, ErrWrongInputUsage
+	if len(args) < 2 || args[0] == "" || args[1] == "" {
+		return nil, failf("image and command are required; %w", ErrWrongInputUsage)
 	}
 
 	c := Init(resources)
 
-	if err := ensureImage(args[0], filepath.Join(storageDir, "images")); err != nil {
-		return nil, err
-	}
-	// image name is the first arg
-	rootfs, err := prepareRootfs(args[0], c.Name)
-	if err != nil {
-		return nil, err
-	}
-	c.Rootfs = rootfs
+	c.Image = args[0]
 	c.Cmd = args[1:]
 
 	return c, nil
@@ -107,8 +113,8 @@ func parseRun(args []string) (*Container, error) {
 
 // ./capsule child <rootfs> <dir> <cmd...>
 func parseChild(args []string) (*Container, error) {
-	if len(args) < 3 {
-		return nil, ErrBadChildArg
+	if len(args) < 3 || args[0] == "" || args[1] == "" || args[2] == "" {
+		return nil, failf("%w: expected rootfs, working directory and command", ErrBadChildArg)
 	}
 
 	c := Init(Cgroup{})

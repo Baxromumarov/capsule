@@ -4,15 +4,16 @@ Capsule is a small rootless Linux container runtime written in Go. It runs a com
 
 ## Build and run
 
-Use a Linux host with user namespaces and rootless OverlayFS support. The build requires Go 1.27 or later. The root filesystem target uses Podman and tar to unpack Alpine into `container-rootfs/`.
+Use a Linux host with user namespaces and rootless OverlayFS support. The build requires Go 1.27 or later. Capsule uses `tar` and `cp` to prepare images and needs write access to `/var/lib/capsule`.
 
 ```sh
 make build
-make gen-root-dir
-./capsule run --memory=64m container-rootfs /bin/sh
+./capsule run --memory=64m alpine /bin/sh
 ```
 
-Place Capsule flags before the root filesystem path. Everything after that path is the container command and its arguments.
+Place Capsule flags before the image name. Everything after the image is the container command and its arguments.
+
+Capsule reports startup failures on stderr with the Go file and line in the build you are running, the failed operation, and its cause. Once the container command runs, its exit status passes through to the shell.
 
 ## Resource limits
 

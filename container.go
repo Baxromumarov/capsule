@@ -20,6 +20,7 @@ const (
 )
 
 type Container struct {
+	Image     string    `json:"-"`
 	ID        string    `json:"id"`
 	DisplayID string    `json:"display_id"`
 	Name      string    `json:"name"`
@@ -39,10 +40,13 @@ func (c *Container) Work() string   { return filepath.Join(c.Dir, "work") }
 func (c *Container) Merged() string { return filepath.Join(c.Dir, "merged") }
 
 func (c *Container) Child() error {
+	if len(c.Cmd) == 0 {
+		return failf("start child: missing command")
+	}
 	fmt.Printf("Container PID: %d\n", os.Getpid())
 
 	if err := syscall.Sethostname([]byte("capsule")); err != nil {
-		return fmt.Errorf("sethostname: %w", err)
+		return failf("sethostname: %w", err)
 	}
 
 	//  container's mounts from leaking back to the host
@@ -53,7 +57,7 @@ func (c *Container) Child() error {
 		syscall.MS_REC|syscall.MS_PRIVATE,
 		"",
 	); err != nil {
-		return fmt.Errorf("make / private: %w", err)
+		return failf("make / private: %w", err)
 	}
 
 	// userxattr: needed because we mount inside CLONE_NEWUSER (rootless)
@@ -71,15 +75,15 @@ func (c *Container) Child() error {
 		0,
 		opts,
 	); err != nil {
-		return fmt.Errorf("mount overlay: %w", err)
+		return failf("mount overlay at %q (lower=%q, upper=%q, work=%q): %w", c.Merged(), c.Rootfs, c.Upper(), c.Work(), err)
 	}
 
 	if err := syscall.Chroot(c.Merged()); err != nil {
-		return fmt.Errorf("chroot: %w", err)
+		return failf("chroot to %q: %w", c.Merged(), err)
 	}
 
 	if err := os.Chdir("/"); err != nil {
-		return err
+		return failf("change directory inside rootfs: %w", err)
 	}
 
 	if err := syscall.Mount(
@@ -89,7 +93,7 @@ func (c *Container) Child() error {
 		syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC,
 		"",
 	); err != nil {
-		return fmt.Errorf("mount /proc: %w", err)
+		return failf("mount /proc: %w", err)
 	}
 
 	env := []string{
@@ -97,7 +101,7 @@ func (c *Container) Child() error {
 		"HOME=/root",
 	}
 
-	return fmt.Errorf("exec %s: %w", c.Cmd[0], syscall.Exec(c.Cmd[0], c.Cmd, env))
+	return failf("execute %q in container rootfs %q: %w", c.Cmd[0], c.Rootfs, syscall.Exec(c.Cmd[0], c.Cmd, env))
 }
 
 func Init(resources Cgroup) *Container {
@@ -112,6 +116,9 @@ func Init(resources Cgroup) *Container {
 }
 
 func (c *Container) Run() error {
+	if len(c.Cmd) == 0 {
+		return failf("run container: missing command")
+	}
 	limits, err := c.Cgroup.limits()
 	if err != nil {
 		return err
@@ -124,22 +131,29 @@ func (c *Container) Run() error {
 		}
 		fmt.Fprintln(os.Stderr, "capsule: running without limits:", err)
 	} else {
-		defer os.Remove(cg)
+		defer func() { reportCleanup(os.Remove(cg)) }()
+	}
+
+	if c.Image != "" {
+		c.Rootfs, err = prepareRootfs(c.Image, c.Name)
+		if err != nil {
+			return err
+		}
 	}
 
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		return failf("resolve home directory for container %q: %w", c.Name, err)
 	}
 
 	c.Dir = filepath.Join(home, ".local/share/capsule/containers", c.Name)
 
 	for _, d := range []string{c.Upper(), c.Work(), c.Merged()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
+			return failf("create overlay directory for %q: %w", c.Name, err)
 		}
 	}
-	defer os.RemoveAll(c.Dir) // throw away the container's changes on exit
+	defer func() { reportCleanup(os.RemoveAll(c.Dir)) }() // throw away the container's changes on exit
 
 	cmd := exec.Command("/proc/self/exe", c.childArgs()...)
 	cmd.Stdin = os.Stdin
@@ -166,9 +180,9 @@ func (c *Container) Run() error {
 	if cg != "" {
 		f, err := os.Open(cg)
 		if err != nil {
-			return err
+			return failf("open cgroup for %q: %w", c.Name, err)
 		}
-		defer f.Close()
+		defer func() { reportCleanup(f.Close()) }()
 
 		cmd.SysProcAttr.UseCgroupFD = true
 		cmd.SysProcAttr.CgroupFD = int(f.Fd())
@@ -181,13 +195,22 @@ func (c *Container) Run() error {
 		return err
 	}
 
-	return cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return failf("start namespaced child for %q (command %q): %w", c.Name, c.Cmd[0], err)
+	}
+	if err := cmd.Wait(); err != nil {
+		if _, ok := err.(*exec.ExitError); ok {
+			return err
+		}
+		return failf("wait for container %q: %w", c.Name, err)
+	}
+	return nil
 }
 
 func (c *Container) save() error {
 	data, err := json.Marshal(c)
 	if err != nil {
-		return err
+		return failf("encode metadata for %q: %w", c.Name, err)
 	}
 
 	if err := os.WriteFile(
@@ -195,7 +218,7 @@ func (c *Container) save() error {
 		data,
 		0o644,
 	); err != nil {
-		return err
+		return failf("write metadata for %q: %w", c.Name, err)
 	}
 	return nil
 }

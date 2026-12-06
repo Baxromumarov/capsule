@@ -27,32 +27,38 @@ var cpuPattern = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
 func sizeBytes(value string) (int64, error) {
 	parts := sizePattern.FindStringSubmatch(strings.ToLower(value))
 	if parts == nil {
-		return 0, fmt.Errorf("invalid size %q", value)
+		return 0, failf("invalid size %q", value)
 	}
-	size, _ := new(big.Rat).SetString(parts[1])
+	size, ok := new(big.Rat).SetString(parts[1])
+	if !ok {
+		return 0, failf("cannot represent size %q", value)
+	}
 	shift := 0
 	if unit := parts[2]; unit != "" {
 		shift = 10 * (1 + strings.Index("kmgtp", unit))
 	}
 	size.Mul(size, big.NewRat(1<<shift, 1))
 	if !size.IsInt() || !size.Num().IsInt64() {
-		return 0, fmt.Errorf("%q must fit in a whole number of bytes", value)
+		return 0, failf("%q must fit in a whole number of bytes", value)
 	}
 	return size.Num().Int64(), nil
 }
 
 func cpuMax(value string) (string, error) {
 	if !cpuPattern.MatchString(value) {
-		return "", fmt.Errorf("--cpus: invalid CPU count %q", value)
+		return "", failf("--cpus: invalid CPU count %q", value)
 	}
-	cores, _ := new(big.Rat).SetString(value)
+	cores, ok := new(big.Rat).SetString(value)
+	if !ok {
+		return "", failf("--cpus: cannot represent CPU count %q", value)
+	}
 	if cores.Sign() == 0 {
 		return "max 100000", nil
 	}
 	cores.Mul(cores, big.NewRat(100000, 1))
 	quota := new(big.Int).Quo(cores.Num(), cores.Denom())
 	if !quota.IsInt64() || quota.Int64() < 1000 {
-		return "", fmt.Errorf("--cpus: %q is outside the supported CPU quota range (minimum 0.01)", value)
+		return "", failf("--cpus: %q is outside the supported CPU quota range (minimum 0.01)", value)
 	}
 	return quota.String() + " 100000", nil
 }
@@ -69,7 +75,7 @@ func cpuRanges(value string) ([]cpuRange, error) {
 		lo, errLo := strconv.ParseUint(first, 10, 31)
 		hi, errHi := strconv.ParseUint(last, 10, 31)
 		if errLo != nil || errHi != nil || hi < lo {
-			return nil, fmt.Errorf("invalid CPU list %q", value)
+			return nil, failf("invalid CPU list %q", value)
 		}
 		ranges = append(ranges, cpuRange{lo, hi})
 	}
@@ -100,7 +106,7 @@ func (c Cgroup) limits() (map[string]string, error) {
 			return nil, fmt.Errorf("--memory-swap: %w", err)
 		}
 		if memory == 0 || total < memory {
-			return nil, fmt.Errorf("--memory-swap requires a finite memory limit and a total at least as large as that limit")
+			return nil, failf("--memory-swap=%q requires a finite memory limit and a total of at least %d bytes", c.MemorySwap, memory)
 		}
 		limits["memory.swap.max"] = strconv.FormatInt(total-memory, 10)
 	}
@@ -114,7 +120,7 @@ func (c Cgroup) limits() (map[string]string, error) {
 	if c.CPUShares != "" {
 		shares, err := strconv.ParseUint(c.CPUShares, 10, 32)
 		if err != nil || shares < 2 || shares > 262144 {
-			return nil, fmt.Errorf("--cpu-shares must be between 2 and 262144")
+			return nil, failf("--cpu-shares=%q must be between 2 and 262144", c.CPUShares)
 		}
 		// OCI shares-to-weight curve through (2,1), (1024,100), (262144,10000).
 		logShares := math.Log2(float64(shares))
@@ -130,7 +136,7 @@ func (c Cgroup) limits() (map[string]string, error) {
 	if c.PIDsLimit != "" {
 		n, err := strconv.ParseInt(c.PIDsLimit, 10, 64)
 		if err != nil || n < -1 {
-			return nil, fmt.Errorf("--pids-limit must be -1 or a nonnegative integer")
+			return nil, failf("--pids-limit=%q must be -1 or a nonnegative integer", c.PIDsLimit)
 		}
 		limits["pids.max"] = strconv.FormatInt(n, 10)
 		if n <= 0 {
@@ -157,7 +163,7 @@ func checkAllowedCPUs(request, effective string) error {
 		if !slices.ContainsFunc(allowed, func(a cpuRange) bool {
 			return a.first <= r.first && r.last <= a.last
 		}) {
-			return fmt.Errorf("--cpuset-cpus %s exceeds delegated CPUs %s", request, effective)
+			return failf("--cpuset-cpus %s exceeds delegated CPUs %s", request, effective)
 		}
 	}
 
