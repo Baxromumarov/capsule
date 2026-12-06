@@ -13,8 +13,6 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
-const storageDir = "/var/lib/capsule"
-
 var validName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 func prepareRootfs(image, containerName string) (string, error) {
@@ -29,6 +27,12 @@ func prepareRootfs(image, containerName string) (string, error) {
 		return "", failf("invalid container name %q", containerName)
 	}
 
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", failf("resolve home directory for image storage: %w", err)
+	}
+	
+	storageDir := filepath.Join(home, ".local", "share", "capsule", "storage")
 	source := filepath.Join(storageDir, "images", name, tag, "rootfs")
 	if err := ensureImage(image, source); err != nil {
 		return "", err

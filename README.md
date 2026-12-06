@@ -4,7 +4,7 @@ Capsule is a small rootless Linux container runtime written in Go. It runs a com
 
 ## Build and run
 
-Use a Linux host with user namespaces and rootless OverlayFS support. The build requires Go 1.27 or later. Capsule uses `tar` and `cp` to prepare images and needs write access to `/var/lib/capsule`.
+Use a Linux host with user namespaces and rootless OverlayFS support. The build requires Go 1.27 or later. Capsule uses `tar` and `cp` to prepare images and stores them under `~/.local/share/capsule/storage`.
 
 ```sh
 make build

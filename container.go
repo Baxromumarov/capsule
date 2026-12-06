@@ -116,9 +116,7 @@ func Init(resources Cgroup) *Container {
 }
 
 func (c *Container) Run() error {
-	if len(c.Cmd) == 0 {
-		return failf("run container: missing command")
-	}
+
 	limits, err := c.Cgroup.limits()
 	if err != nil {
 		return err

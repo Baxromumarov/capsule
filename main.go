@@ -99,7 +99,7 @@ func parseRun(args []string) (*Container, error) {
 	}
 
 	args = flags.Args()
-	if len(args) < 2 || args[0] == "" || args[1] == "" {
+	if len(args) < 1 || args[0] == "" {
 		return nil, failf("image and command are required; %w", ErrWrongInputUsage)
 	}
 
