@@ -19,10 +19,8 @@ const path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 type State string
 
 const (
-	StateRunning    State = "running"
-	StateStopped    State = "stopped"
-	StatePaused     State = "paused"
-	StateRestarting State = "restarting"
+	StateRunning State = "running"
+	StateStopped State = "stopped"
 )
 
 type Container struct {
@@ -40,7 +38,6 @@ type Container struct {
 	ExitCode  *int      `json:"exit_code"`
 	State     State     `json:"state"`
 	Cgroup    `json:"cgroup"`
-	reportPID bool
 }
 
 type processIdentity struct {
@@ -93,25 +90,36 @@ func (c *Container) Work() string   { return filepath.Join(c.Dir, "work") }
 func (c *Container) Merged() string { return filepath.Join(c.Dir, "merged") }
 
 func (c *Container) Child() error {
-	if len(c.Cmd) == 0 {
-		return failf("start child: missing command")
+	startup := os.NewFile(3, "container startup pipe")
+	defer startup.Close()
+	identity, err := readProcess("/proc/self/stat")
+	if err != nil {
+		return err
 	}
-
-	var startup *os.File
-	var identity processIdentity
-	if c.reportPID {
-		startup = os.NewFile(3, "container startup pipe")
-		defer startup.Close()
-
-		var err error
-		identity, err = readProcess("/proc/self/stat")
-		if err != nil {
-			return err
-		}
-	}
-
 	fmt.Printf("Container PID: %d\n", os.Getpid())
+	if err := c.mountRootfs(); err != nil {
+		return err
+	}
 
+	if err := os.Setenv("PATH", path); err != nil {
+		return failf("set command search path inside the container: %w", err)
+	}
+	executable, err := exec.LookPath(c.Cmd[0])
+	if err != nil {
+		return failf("locate command %q in container rootfs %q: %w", c.Cmd[0], c.Rootfs, err)
+	}
+	if _, err := fmt.Fprintln(startup, identity.pid, identity.start); err != nil {
+		return failf("report container PID to launcher: %w", err)
+	}
+	if err := startup.Close(); err != nil {
+		return failf("close container startup pipe: %w", err)
+	}
+
+	env := []string{"PATH=" + path, "HOME=/root"}
+	return failf("execute %q in container rootfs %q: %w", executable, c.Rootfs, syscall.Exec(executable, c.Cmd, env))
+}
+
+func (c *Container) mountRootfs() error {
 	if err := syscall.Sethostname([]byte("capsule")); err != nil {
 		return failf("sethostname: %w", err)
 	}
@@ -163,33 +171,7 @@ func (c *Container) Child() error {
 		return failf("mount /proc: %w", err)
 	}
 
-	env := []string{
-		"PATH=" + path,
-		"HOME=/root",
-	}
-
-	executable := c.Cmd[0]
-	if !strings.ContainsRune(executable, '/') {
-		if err := os.Setenv("PATH", path); err != nil {
-			return failf("set command search path inside the container: %w", err)
-		}
-
-		var err error
-		executable, err = exec.LookPath(executable)
-		if err != nil {
-			return failf("locate command %q in container rootfs %q: %w", c.Cmd[0], c.Rootfs, err)
-		}
-	}
-
-	if startup != nil {
-		if _, err := fmt.Fprintln(startup, identity.pid, identity.start); err != nil {
-			return failf("report container PID to launcher: %w", err)
-		}
-		if err := startup.Close(); err != nil {
-			return failf("close container startup pipe: %w", err)
-		}
-	}
-	return failf("execute %q in container rootfs %q: %w", executable, c.Rootfs, syscall.Exec(executable, c.Cmd, env))
+	return nil
 }
 
 func Init(resources Cgroup) *Container {
@@ -220,22 +202,15 @@ func (c *Container) Run() error {
 		defer func() { reportCleanup(os.Remove(cg)) }()
 	}
 
-	if c.Image != "" {
-		if err := c.prepareRootfs(); err != nil {
-			return err
-		}
+	if err := c.prepareRootfs(); err != nil {
+		return err
 	}
 
-	if len(c.Cmd) == 0 {
-		return failf("run container: missing command")
-	}
-
-	home, err := os.UserHomeDir()
+	dataDir, err := capsuleDir()
 	if err != nil {
-		return failf("resolve home directory for container %q: %w", c.Name, err)
+		return err
 	}
 
-	dataDir := filepath.Join(home, ".local/share/capsule")
 	c.Dir = filepath.Join(dataDir, "containers", c.instanceName())
 
 	for _, d := range []string{c.Upper(), c.Work(), c.Merged()} {
@@ -245,39 +220,16 @@ func (c *Container) Run() error {
 	}
 	defer func() { reportCleanup(os.RemoveAll(c.Dir)) }() // throw away the container's changes on exit
 
-	cmd := exec.Command("/proc/self/exe", c.childArgs()...)
-
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: syscall.CLONE_NEWUTS |
-			syscall.CLONE_NEWPID |
-			syscall.CLONE_NEWNS |
-			syscall.CLONE_NEWNET |
-			syscall.CLONE_NEWIPC |
-			syscall.CLONE_NEWUSER,
-
-		UidMappings: []syscall.SysProcIDMap{
-			{ContainerID: 0, HostID: os.Geteuid(), Size: 1},
-		},
-		GidMappings: []syscall.SysProcIDMap{
-			{ContainerID: 0, HostID: os.Getegid(), Size: 1},
-		},
-		GidMappingsEnableSetgroups: false,
+	cmd, err := c.childCommand(useImageCommand)
+	if err != nil {
+		return err
 	}
-
-	if useImageCommand {
-		executable, err := os.Executable()
-		if err != nil {
-			return failf("locate Capsule executable for rootless image startup: %w", err)
-		}
-		args := []string{
-			"--map-auto", "--map-root-user", "--mount", "--uts", "--ipc", "--net",
-			"--pid", "--fork", "--kill-child", "--forward-signals", "--propagation", "unchanged",
-			"--", executable,
-		}
-
-		cmd = exec.Command("unshare", append(args, c.childArgs()...)...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	log, err := os.Create(c.logPath())
+	if err != nil {
+		return failf("create log for container %q: %w", c.Name, err)
 	}
+	defer log.Close()
+	cmd.Stdout, cmd.Stderr = log, log
 
 	if cg != "" {
 		f, err := os.Open(cg)
@@ -312,7 +264,7 @@ func (c *Container) Run() error {
 
 	if _, err := fmt.Fscan(startup, &c.Pid, &c.PidStart); err != nil {
 		if waitErr := cmd.Wait(); waitErr != nil {
-			return waitErr
+			return failf("container %q failed during startup (see %s): %w", c.Name, c.logPath(), waitErr)
 		}
 		return failf("read startup PID for %q: %w", c.Name, err)
 	}
@@ -387,6 +339,41 @@ func (c *Container) save(dir string) error {
 	return nil
 }
 
-func (c *Container) childArgs() []string {
-	return append([]string{"child", "--report-pid", c.Rootfs, c.Dir}, c.Cmd...)
+func (c *Container) childCommand(useImageCommand bool) (*exec.Cmd, error) {
+	args := append([]string{"child", c.Rootfs, c.Dir}, c.Cmd...)
+	if useImageCommand {
+		executable, err := os.Executable()
+		if err != nil {
+			return nil, failf("locate Capsule executable for rootless image startup: %w", err)
+		}
+		options := []string{
+			"--map-auto", "--map-root-user", "--mount", "--uts", "--ipc", "--net",
+			"--pid", "--fork", "--kill-child", "--forward-signals", "--propagation", "unchanged",
+			"--", executable,
+		}
+		cmd := exec.Command("unshare", append(options, args...)...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+		return cmd, nil
+	}
+
+	cmd := exec.Command("/proc/self/exe", args...)
+
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags: syscall.CLONE_NEWUTS |
+			syscall.CLONE_NEWPID |
+			syscall.CLONE_NEWNS |
+			syscall.CLONE_NEWNET |
+			syscall.CLONE_NEWIPC |
+			syscall.CLONE_NEWUSER,
+
+		UidMappings: []syscall.SysProcIDMap{
+			{ContainerID: 0, HostID: os.Geteuid(), Size: 1},
+		},
+
+		GidMappings: []syscall.SysProcIDMap{
+			{ContainerID: 0, HostID: os.Getegid(), Size: 1},
+		},
+	}
+
+	return cmd, nil
 }

@@ -9,18 +9,17 @@ Use a Linux host with user namespaces and rootless OverlayFS support. The build 
 ```sh
 make build
 ./capsule run nginx
-./capsule run --memory=64m alpine /bin/sh
+./capsule ps
+./capsule logs <id>
+./capsule exec <id> /bin/sh
+./capsule delete <id>
 ```
 
 Place Capsule flags before the image name. Capsule runs the command in the background and uses the image default when you omit the command.
 
-Running an image's default command uses `unshare` with subordinate UID and GID ranges configured for your user, so services such as nginx can switch to their worker accounts.
+Running an image's default command uses `unshare` with subordinate UID and GID ranges configured for your user. `exec` uses `nsenter` to run a command in a running container's namespaces and filesystem.
 
-Capsule reports startup failures on stderr with the Go file and line in the build you are running, the failed operation, and its cause. Once the container command runs, its exit status passes through to the shell.
-
-Run `./capsule ps` to see running and stopped containers with their short IDs, names, and host PIDs. Capsule keeps the status records after the containers exit.
-
-Run `./capsule delete <id>` to force-stop a container and remove its files and status record. Use the short ID from `capsule ps` or the full ID.
+`ps` and `list` display saved status records. `logs` prints the app's saved stdout and stderr. `delete` force-stops the container and removes its files, log, and status record. Use the short ID from `ps` or the full ID.
 
 ## Resource limits
 

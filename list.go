@@ -13,12 +13,10 @@ import (
 )
 
 func listContainers(out *os.File) error {
-	home, err := os.UserHomeDir()
+	dataDir, err := capsuleDir()
 	if err != nil {
-		return failf("resolve home directory for container list: %w", err)
+		return err
 	}
-
-	dataDir := filepath.Join(home, ".local/share/capsule")
 	records, err := loadContainers(dataDir)
 	if err != nil {
 		return err
@@ -27,6 +25,33 @@ func listContainers(out *os.File) error {
 	info, err := out.Stat()
 	color := err == nil && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb" && os.Getenv("NO_COLOR") == ""
 	return printContainers(out, records, color)
+}
+
+func findContainer(id string) (*Container, error) {
+	dataDir, err := capsuleDir()
+	if err != nil {
+		return nil, err
+	}
+	records, err := loadContainers(dataDir)
+	if err != nil {
+		return nil, err
+	}
+
+	var match *Container
+	for i := range records {
+		c := &records[i]
+		if c.ID != id && c.shortID() != id {
+			continue
+		}
+		if match != nil {
+			return nil, failf("container ID %q is ambiguous; use the full ID", id)
+		}
+		match = c
+	}
+	if match == nil {
+		return nil, failf("no container with ID %q", id)
+	}
+	return match, nil
 }
 
 func loadContainers(dataDir string) ([]Container, error) {

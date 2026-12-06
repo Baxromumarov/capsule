@@ -11,30 +11,13 @@ import (
 )
 
 func deleteContainer(id string) error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return failf("resolve home directory for container deletion: %w", err)
-	}
-	
-	dataDir := filepath.Join(home, ".local/share/capsule")
-	records, err := loadContainers(dataDir)
+	match, err := findContainer(id)
 	if err != nil {
 		return err
 	}
-
-	var match *Container
-	for i := range records {
-		c := &records[i]
-		if c.ID != id && c.shortID() != id {
-			continue
-		}
-		if match != nil {
-			return failf("container ID %q is ambiguous; use the full ID", id)
-		}
-		match = c
-	}
-	if match == nil {
-		return failf("no container with ID %q", id)
+	dataDir, err := capsuleDir()
+	if err != nil {
+		return err
 	}
 	instance := match.instanceName()
 	if !validName.MatchString(match.ID) || !validName.MatchString(instance) {
@@ -58,11 +41,11 @@ func deleteContainer(id string) error {
 			return failf("remove container %q files at %q: %w", id, path, err)
 		}
 	}
-	
+
 	if err := root.Remove(filepath.Join("state", match.ID+".json")); err != nil && !os.IsNotExist(err) {
 		return failf("remove metadata for container %q: %w", id, err)
 	}
-	
+
 	return nil
 }
 

@@ -13,15 +13,11 @@ func TestImageCommand(t *testing.T) {
 
 	t.Setenv("HOME", imageHome)
 
-	tagDir := filepath.Join(imageHome, ".local", "share", "capsule", "storage", "images", "nginx", "latest")
-	imageDir := filepath.Join(tagDir, "oci")
-
-	for _, dir := range []string{imageDir, tagDir} {
-		if err := os.MkdirAll(filepath.Join(dir, "rootfs"), 0755); err != nil {
-			t.Fatal(err)
-		}
+	imageDir := filepath.Join(imageHome, ".local", "share", "capsule", "storage", "images", "nginx", "latest", "oci")
+	if err := os.MkdirAll(filepath.Join(imageDir, "rootfs"), 0755); err != nil {
+		t.Fatal(err)
 	}
-	
+
 	configPath := filepath.Join(imageDir, "config.json")
 	if err := os.WriteFile(configPath, []byte(`{"Entrypoint":["/docker-entrypoint.sh"],"Cmd":["nginx","-g","daemon off;"]}`), 0644); err != nil {
 		t.Fatal(err)
@@ -42,7 +38,7 @@ func TestImageCommand(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			
+
 			container.Name = test.name
 			if err := container.prepareRootfs(); err != nil {
 				t.Fatal(err)

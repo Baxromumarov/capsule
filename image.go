@@ -29,31 +29,21 @@ func (c *Container) prepareRootfs() error {
 		return failf("invalid container name %q", c.Name)
 	}
 
-	home, err := os.UserHomeDir()
+	dataDir, err := capsuleDir()
 	if err != nil {
-		return failf("resolve home directory for image storage: %w", err)
+		return err
 	}
 
-	storageDir := filepath.Join(home, ".local", "share", "capsule", "storage")
-	tagDir := filepath.Join(storageDir, "images", name, tag)
-	source := filepath.Join(tagDir, "oci", "rootfs")
-	command := c.Cmd
-
-	if len(command) > 0 {
-		legacy := filepath.Join(tagDir, "rootfs")
-		if _, err := os.Stat(legacy); err == nil {
-			source = legacy
-		} else if !os.IsNotExist(err) {
-			return failf("inspect cached rootfs for %q: %w", image, err)
-		}
-	}
-
+	storageDir := filepath.Join(dataDir, "storage")
+	imageDir := filepath.Join(storageDir, "images", name, tag, "oci")
+	source := filepath.Join(imageDir, "rootfs")
 	if err := ensureImage(image, source); err != nil {
 		return err
 	}
 
+	command := c.Cmd
 	if len(command) == 0 {
-		command, err = readImageCommand(image, filepath.Join(filepath.Dir(source), "config.json"))
+		command, err = readImageCommand(image, filepath.Join(imageDir, "config.json"))
 		if err != nil {
 			return err
 		}

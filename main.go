@@ -15,57 +15,55 @@ var (
 	ErrBadChildArg     = errors.New("bad child arguments")
 )
 
-// ./capsule run {docker hub image name} {command,ex=/bin/bash}
 func main() {
-
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "capsule:", failf("%w", ErrWrongInputUsage))
-		os.Exit(1)
+	err := dispatch(os.Args[1:])
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		return
 	}
+	if exitErr, ok := err.(*exec.ExitError); ok {
+		status := exitErr.Sys().(syscall.WaitStatus)
+		if status.Signaled() {
+			os.Exit(128 + int(status.Signal()))
+		}
+		os.Exit(exitErr.ExitCode())
+	}
+	fmt.Fprintln(os.Stderr, "capsule:", err)
+	os.Exit(1)
+}
 
-	var c *Container
-	var err error
-
-	switch os.Args[1] {
+func dispatch(args []string) error {
+	if len(args) == 0 {
+		return failf("%w", ErrWrongInputUsage)
+	}
+	command, args := args[0], args[1:]
+	switch command {
 	case "run":
-		err = run(os.Args[2:])
+		return run(args)
 	case "child":
-		if c, err = parseChild(os.Args[2:]); err == nil {
-			err = c.Child()
+		if len(args) < 3 {
+			return failf("%w: expected rootfs, working directory and command", ErrBadChildArg)
 		}
+		return (&Container{Rootfs: args[0], Dir: args[1], Cmd: args[2:]}).Child()
 	case "ps", "list":
-		if len(os.Args) != 2 {
-			err = failf("usage: capsule %s", os.Args[1])
-		} else {
-			err = listContainers(os.Stdout)
-		}
+		return listContainers(os.Stdout)
 	case "delete":
-		if len(os.Args) != 3 || os.Args[2] == "" {
-			err = failf("usage: capsule delete <id>")
-		} else {
-			err = deleteContainer(os.Args[2])
+		if len(args) != 1 {
+			return failf("usage: capsule delete <id>")
 		}
+		return deleteContainer(args[0])
+	case "exec":
+		if len(args) < 2 {
+			return failf("usage: capsule exec <id> <command> [arguments...]")
+		}
+		return execContainer(args[0], args[1:])
+	case "logs":
+		if len(args) != 1 {
+			return failf("usage: capsule logs <id>")
+		}
+		return printLogs(args[0])
 	default:
-		err = failf("unknown command %q; %w", os.Args[1], ErrWrongInputUsage)
+		return failf("unknown command %q; %w", command, ErrWrongInputUsage)
 	}
-
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return
-		}
-
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-				fmt.Fprintf(os.Stderr, "capsule: container terminated by %s\n", status.Signal())
-				os.Exit(128 + int(status.Signal()))
-			}
-			os.Exit(exitErr.ExitCode())
-		}
-
-		fmt.Fprintln(os.Stderr, "capsule:", err)
-		os.Exit(1)
-	}
-
 }
 
 // ./capsule run [resource flags] <image> [command...]
@@ -89,16 +87,6 @@ func parseRun(args []string) (*Container, error) {
 		return nil, failf("parse run options: %w", err)
 	}
 
-	var empty string
-	flags.Visit(func(f *flag.Flag) {
-		if f.Value.String() == "" {
-			empty = f.Name
-		}
-	})
-	if empty != "" {
-		return nil, failf("--%s requires a value", empty)
-	}
-
 	args = flags.Args()
 	if len(args) == 0 || args[0] == "" {
 		return nil, failf("image is required: %w", ErrWrongInputUsage)
@@ -111,25 +99,6 @@ func parseRun(args []string) (*Container, error) {
 
 	c.Image = args[0]
 	c.Cmd = args[1:]
-
-	return c, nil
-}
-
-// ./capsule child <rootfs> <dir> <cmd...>
-func parseChild(args []string) (*Container, error) {
-	reportPID := len(args) > 0 && args[0] == "--report-pid"
-	if reportPID {
-		args = args[1:]
-	}
-	if len(args) < 3 || args[0] == "" || args[1] == "" || args[2] == "" {
-		return nil, failf("%w: expected rootfs, working directory and command", ErrBadChildArg)
-	}
-
-	c := Init(Cgroup{})
-	c.Rootfs = args[0]
-	c.Dir = args[1]
-	c.Cmd = args[2:]
-	c.reportPID = reportPID
 
 	return c, nil
 }

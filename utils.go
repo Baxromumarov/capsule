@@ -2,6 +2,8 @@ package main
 
 import (
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 
 	"uuid"
 )
@@ -36,4 +38,12 @@ func GenerateName() string {
 
 func GenerateID() string {
 	return uuid.NewV4().String()
+}
+
+func capsuleDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", failf("resolve home directory for Capsule: %w", err)
+	}
+	return filepath.Join(home, ".local/share/capsule"), nil
 }
